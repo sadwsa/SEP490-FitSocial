@@ -1,11 +1,22 @@
 @inherits LayoutComponentBase
+@implements IAsyncDisposable
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Threading
+@using FitSocial.Client.Services.Http
+@using FitSocial.Client.Services.Realtime
+@using FitSocial.Client.Services.Toast
 @using Microsoft.AspNetCore.Components.Authorization
 @inject NavigationManager Navigation
 @inject IAuthService AuthService
 @inject AuthenticationStateProvider AuthStateProvider
+@inject INotificationHubClient NotificationHubClient
+@inject IToastService ToastService
+@inject HttpClient Http
+@inject ITokenStorage TokenStorage
 
 <div class="console">
-    <aside class="console-side">
+    <aside class="console-side @(_isStaffLockedOut ? "staff-locked-disabled" : "")" aria-disabled="@_isStaffLockedOut">
         <div class="side-brand">
             <img src="img/fitconnect-logo.png" alt="FitConnect" />
             <div>
@@ -17,38 +28,38 @@
         <nav class="side-nav">
             @if (isAdmin)
             {
-                <button type="button" class="side-item @(IsActive("/admin", true) ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin")'>
+                <button type="button" class="side-item @(IsActive("/admin", true) ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin")'>
                     <AppIcon Name="chart" /><span>Dashboard</span>
                 </button>
             }
-            <button type="button" class="side-item @(IsActive("/admin/users") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/users")'>
+            <button type="button" class="side-item @(IsActive("/admin/users") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/users")'>
                 <AppIcon Name="person" /><span>User Accounts</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/coach-applications") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/coach-applications")'>
+            <button type="button" class="side-item @(IsActive("/admin/coach-applications") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/coach-applications")'>
                 <AppIcon Name="doc" /><span>Coach Applications</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/coach-certificates") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/coach-certificates")'>
+            <button type="button" class="side-item @(IsActive("/admin/coach-certificates") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/coach-certificates")'>
                 <AppIcon Name="shield" /><span>Coach Certificates</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/coach-subscription-plans") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/coach-subscription-plans")'>
+            <button type="button" class="side-item @(IsActive("/admin/coach-subscription-plans") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/coach-subscription-plans")'>
                 <AppIcon Name="trophy" /><span>Coach Registration Plans</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/locations") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/locations")'>
+            <button type="button" class="side-item @(IsActive("/admin/locations") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/locations")'>
                 <AppIcon Name="location" /><span>Locations & Facilities</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/reports") || IsActive("/reports") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/reports")'>
+            <button type="button" class="side-item @(IsActive("/admin/reports") || IsActive("/reports") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/reports")'>
                 <AppIcon Name="flag" /><span>Reports</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/appeals") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/appeals")'>
+            <button type="button" class="side-item @(IsActive("/admin/appeals") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/appeals")'>
                 <AppIcon Name="shield" /><span>Appeals</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/payouts") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/payouts")'>
+            <button type="button" class="side-item @(IsActive("/admin/payouts") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/payouts")'>
                 <AppIcon Name="chart" /><span>Coach Payouts</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/refunds") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/refunds")'>
+            <button type="button" class="side-item @(IsActive("/admin/refunds") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/refunds")'>
                 <AppIcon Name="shield" /><span>Refund Requests</span>
             </button>
-            <button type="button" class="side-item @(IsActive("/admin/money-history") ? "active" : "")" @onclick='() => Navigation.NavigateTo("/admin/money-history")'>
+            <button type="button" class="side-item @(IsActive("/admin/money-history") ? "active" : "")" disabled="@_isStaffLockedOut" @onclick='() => Navigation.NavigateTo("/admin/money-history")'>
                 <AppIcon Name="doc" /><span>Money Movements</span>
             </button>
 
@@ -70,7 +81,7 @@
         <div class="side-foot">
             <AuthorizeView Roles="ADMIN,STAFF">
                 <Authorized>
-                    <div class="side-user side-user-link" @onclick='() => Navigation.NavigateTo("/admin/profile")' title="View Profile">
+                    <div class="side-user side-user-link" @onclick='() => { if (!_isStaffLockedOut) Navigation.NavigateTo("/admin/profile"); }' title="View Profile">
                         <div class="side-user-header">
                             <strong>@context.User.Identity?.Name</strong>
                             <span class="role-badge @(isAdmin ? "admin" : "staff")">@(isAdmin ? "ADMIN" : "STAFF")</span>
@@ -79,12 +90,24 @@
                     </div>
                 </Authorized>
             </AuthorizeView>
-            <button type="button" class="side-logout" @onclick="HandleLogout">Sign out</button>
+            <button type="button" class="side-logout" disabled="@_isStaffLockedOut" @onclick="HandleLogout">Sign out</button>
         </div>
     </aside>
 
     <main class="console-main">
-        @Body
+        @if (_isStaffLockedOut)
+        {
+            <div class="staff-lockout-banner" role="alert">
+                <AppIcon Name="warning" />
+                <div class="staff-lockout-text">
+                    <strong>Account Locked &amp; Session Disabled</strong>
+                    <span>Your staff account has been locked by an administrator. All actions are disabled and you will be redirected to the login page in @_lockCountdownSeconds second@(_lockCountdownSeconds == 1 ? "" : "s")...</span>
+                </div>
+            </div>
+        }
+        <div class="@(_isStaffLockedOut ? "staff-locked-disabled" : "")" aria-disabled="@_isStaffLockedOut">
+            @Body
+        </div>
     </main>
 </div>
 
@@ -94,13 +117,26 @@
 @code {
     private bool isAdmin;
     private bool isStaff;
+    private bool _isStaffLockedOut;
+    private bool _isSigningOut;
+    private int _lockCountdownSeconds = 5;
+    private CancellationTokenSource? _lockWatchCts;
+    private CancellationTokenSource? _lockKickCts;
 
     protected override async Task OnInitializedAsync()
     {
+        ApiResponseReader.OnAccountLocked += HandleAccountLockedSignal;
+        NotificationHubClient.OnNotificationReceived += HandleRealtimeNotification;
+
         var state = await AuthStateProvider.GetAuthenticationStateAsync();
         var user = state.User;
         isAdmin = user.IsInRole("ADMIN");
         isStaff = user.IsInRole("STAFF");
+
+        if (isStaff && !isAdmin)
+        {
+            _ = StartStaffLockMonitoringAsync();
+        }
     }
 
     protected override async Task OnParametersSetAsync()
@@ -109,6 +145,134 @@
         var user = state.User;
         isAdmin = user.IsInRole("ADMIN");
         isStaff = user.IsInRole("STAFF");
+    }
+
+    private async Task StartStaffLockMonitoringAsync()
+    {
+        try
+        {
+            await NotificationHubClient.StartAsync();
+        }
+        catch { }
+
+        _lockWatchCts?.Cancel();
+        _lockWatchCts?.Dispose();
+        _lockWatchCts = new CancellationTokenSource();
+        var token = _lockWatchCts.Token;
+
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                if (_isStaffLockedOut || _isSigningOut || !isStaff || isAdmin)
+                {
+                    break;
+                }
+
+                await CheckStaffSessionStatusSilentlyAsync(token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+    }
+
+    private async Task CheckStaffSessionStatusSilentlyAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var jwt = await TokenStorage.GetItemAsync<string>("authToken");
+            if (string.IsNullOrWhiteSpace(jwt))
+            {
+                return;
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, "users/me/staff-profile");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+            using var response = await Http.SendAsync(request, cancellationToken);
+
+            if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                await ApiResponseReader.ReadAsync<object>(response);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+    }
+
+    private void HandleRealtimeNotification(string title, string message)
+    {
+        if (string.Equals(title, "STAFF_ACCOUNT_LOCKED", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = InvokeAsync(() => TriggerStaffLockout(message));
+        }
+    }
+
+    private void HandleAccountLockedSignal(string? message)
+    {
+        _ = InvokeAsync(() => TriggerStaffLockout(message));
+    }
+
+    private void TriggerStaffLockout(string? message)
+    {
+        if (_isStaffLockedOut || _isSigningOut || !isStaff || isAdmin)
+        {
+            return;
+        }
+
+        _isStaffLockedOut = true;
+        ApiResponseReader.IsStaffLockoutActive = true;
+        _lockCountdownSeconds = 5;
+
+        _lockWatchCts?.Cancel();
+        LoadingService.Reset();
+
+        ToastService.ShowError(
+            "Your account has been locked by an administrator. Your session has been disabled and you will be redirected to the login page in 5 seconds.",
+            "Account Locked",
+            5000);
+
+        StateHasChanged();
+
+        _lockKickCts?.Cancel();
+        _lockKickCts?.Dispose();
+        _lockKickCts = new CancellationTokenSource();
+        var kickToken = _lockKickCts.Token;
+
+        _ = ExecuteDelayedLockoutRedirectAsync(kickToken);
+    }
+
+    private async Task ExecuteDelayedLockoutRedirectAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            for (var remaining = 5; remaining > 0; remaining--)
+            {
+                _lockCountdownSeconds = remaining;
+                await InvokeAsync(StateHasChanged);
+                await Task.Delay(1000, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await InvokeAsync(async () =>
+        {
+            try
+            {
+                ApiResponseReader.IsStaffLockoutActive = false;
+                try { await NotificationHubClient.StopAsync(); } catch { }
+                await AuthService.LogoutAsync();
+            }
+            catch { }
+            finally
+            {
+                LoadingService.Reset();
+                Navigation.NavigateTo("/admin/login", replace: true);
+            }
+        });
     }
 
     private bool IsActive(string href, bool exact = false)
@@ -121,9 +285,20 @@
 
     private async Task HandleLogout()
     {
+        if (_isStaffLockedOut)
+        {
+            return;
+        }
+
+        _isSigningOut = true;
+        _lockWatchCts?.Cancel();
+        _lockKickCts?.Cancel();
+        ApiResponseReader.IsStaffLockoutActive = false;
+
         LoadingService.Show("Signing out...");
         try
         {
+            try { await NotificationHubClient.StopAsync(); } catch { }
             await AuthService.LogoutAsync();
             Navigation.NavigateTo("/admin/login");
         }
@@ -131,5 +306,19 @@
         {
             LoadingService.Hide();
         }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        ApiResponseReader.OnAccountLocked -= HandleAccountLockedSignal;
+        NotificationHubClient.OnNotificationReceived -= HandleRealtimeNotification;
+        ApiResponseReader.IsStaffLockoutActive = false;
+
+        _lockWatchCts?.Cancel();
+        _lockWatchCts?.Dispose();
+        _lockKickCts?.Cancel();
+        _lockKickCts?.Dispose();
+
+        await Task.CompletedTask;
     }
 }

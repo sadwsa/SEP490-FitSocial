@@ -180,8 +180,8 @@
                                 <label class="block text-xs font-bold text-gray-700 mb-1">Status</label>
                                 <select @bind="planStatus"
                                         class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-bold text-gray-800 focus:bg-white focus:outline-none focus:border-[#EA580C]">
-                                    <option value="ACTIVE">ACTIVE (Kích hoạt cho học viên)</option>
-                                    <option value="DRAFT">DRAFT (Bản nháp - Học viên chưa thấy)</option>
+                                    <option value="ACTIVE">ACTIVE</option>
+                                    <option value="DRAFT">DRAFT</option>
                                 </select>
                             </div>
 
@@ -203,6 +203,7 @@
                                 {
                                     var w = week;
                                     var isWeekActive = activeWeek == w;
+                                    var isUpcoming = w == GetUpcomingRequiredWeek();
                                     <button type="button"
                                             @onclick="() => SelectWeek(w)"
                                             class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer @(isWeekActive ? "bg-gradient-to-r from-[#FF8C00] to-[#FF5500] text-white shadow-sm shadow-orange-500/30" : "bg-white text-gray-600 hover:bg-gray-100 border border-gray-200")">
@@ -210,6 +211,10 @@
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                                         </svg>
                                         <span>Week @w</span>
+                                        @if (isUpcoming)
+                                        {
+                                            <span class="w-2 h-2 rounded-full bg-amber-300 ring-2 ring-amber-500/40" title="Upcoming week (must not be empty)"></span>
+                                        }
                                     </button>
                                 }
                                 @if (CanAddWeek)
@@ -837,6 +842,8 @@
 
     private short activeWeek = 1;
     private short activeDay = 1;
+    private short maxTrackedWeek = 1;
+    private short initialLoadedMaxWeek = 0;
 
     private bool isFetchingInitial = false;
     private bool isSaving = false;
@@ -884,9 +891,14 @@
     {
         get
         {
-            var weeks = exercises.Select(e => e.WeekNumber).Distinct().ToList();
-            if (!weeks.Contains(1)) weeks.Add(1);
-            return weeks.OrderBy(w => w).ToList();
+            short maxExerciseWeek = exercises.Count > 0 ? exercises.Max(e => e.WeekNumber) : (short)1;
+            short highestWeek = Math.Max((short)1, Math.Max(maxTrackedWeek, Math.Max(activeWeek, maxExerciseWeek)));
+            var weeks = new List<short>(highestWeek);
+            for (short w = 1; w <= highestWeek; w++)
+            {
+                weeks.Add(w);
+            }
+            return weeks;
         }
     }
 
@@ -910,21 +922,45 @@
 
     private bool IsDayLocked(short weekNumber, short dayNumber)
     {
-        if (Mode != "update") return false;
         return GetSessionDate(weekNumber, dayNumber).Date <= DateTime.Today.Date;
     }
 
     private bool IsCurrentDayLocked => IsDayLocked(activeWeek, activeDay);
+
+    private (short Week, short Day)? GetFirstUnlockedSlot(short startFromWeek = 1)
+    {
+        var maxWeeks = (short)MaxAllowedWeeks;
+        for (short w = Math.Max((short)1, startFromWeek); w <= maxWeeks; w++)
+        {
+            for (short d = 1; d <= 7; d++)
+            {
+                if (!IsDayLocked(w, d))
+                {
+                    return (w, d);
+                }
+            }
+        }
+        return null;
+    }
 
     private short GetUpcomingRequiredWeek()
     {
         var baseDate = startDate ?? DateTime.Today;
         var startMonday = GetStartMonday(baseDate);
         var today = DateTime.Today.Date;
+
+        if (Mode != "update")
+        {
+            var firstUnlocked = GetFirstUnlockedSlot(1);
+            return firstUnlocked?.Week ?? 1;
+        }
+
         if (today < startMonday)
         {
-            return 1;
+            var nextAfterInitial = (short)(initialLoadedMaxWeek + 1);
+            return nextAfterInitial <= MaxAllowedWeeks ? nextAfterInitial : (short)1;
         }
+
         var daysDiff = (today - startMonday).Days;
         var currentWeek = (short)((daysDiff / 7) + 1);
         return (short)(currentWeek + 1);
@@ -991,6 +1027,15 @@
                     PackagePurchasedAt ??= plan.PackagePurchasedAt;
                 }
 
+                if (startDate.HasValue && PackageDurationDays.HasValue && PackageDurationDays.Value > 0)
+                {
+                    var expectedEndDate = startDate.Value.Date.AddDays(PackageDurationDays.Value - 1);
+                    if (!endDate.HasValue || endDate.Value.Date < expectedEndDate)
+                    {
+                        endDate = expectedEndDate;
+                    }
+                }
+
                 exercises = plan.Exercises.Select(e =>
                 {
                     var dto = new TrainingPlanExerciseDto
@@ -1018,6 +1063,8 @@
 
                 if (exercises.Count > 0)
                 {
+                    initialLoadedMaxWeek = exercises.Max(e => e.WeekNumber);
+                    maxTrackedWeek = Math.Max((short)1, initialLoadedMaxWeek);
                     var unlockedExercise = exercises.FirstOrDefault(e => !IsDayLocked(e.WeekNumber, e.DayNumber));
                     if (unlockedExercise != null)
                     {
@@ -1032,8 +1079,21 @@
                 }
                 else
                 {
-                    // Add default exercise for Week 1 Day 1
-                    AddExerciseToCurrentDay(1, 1);
+                    initialLoadedMaxWeek = 0;
+                    var firstUnlocked = GetFirstUnlockedSlot(1);
+                    if (firstUnlocked.HasValue)
+                    {
+                        maxTrackedWeek = firstUnlocked.Value.Week;
+                        activeWeek = firstUnlocked.Value.Week;
+                        activeDay = firstUnlocked.Value.Day;
+                        AddExerciseToCurrentDay(activeWeek, activeDay);
+                    }
+                    else
+                    {
+                        maxTrackedWeek = 1;
+                        activeWeek = 1;
+                        activeDay = 1;
+                    }
                 }
             }
             else
@@ -1064,11 +1124,22 @@
         
         planStatus = "ACTIVE";
         exercises.Clear();
-        activeWeek = 1;
-        activeDay = 1;
+        initialLoadedMaxWeek = 0;
 
-        // Default 1 exercise for Day 1
-        AddExerciseToCurrentDay(1, 1);
+        var firstUnlocked = GetFirstUnlockedSlot(1);
+        if (firstUnlocked.HasValue)
+        {
+            maxTrackedWeek = firstUnlocked.Value.Week;
+            activeWeek = firstUnlocked.Value.Week;
+            activeDay = firstUnlocked.Value.Day;
+            AddExerciseToCurrentDay(activeWeek, activeDay);
+        }
+        else
+        {
+            maxTrackedWeek = 1;
+            activeWeek = 1;
+            activeDay = 1;
+        }
     }
 
     private void SelectWeek(short week)
@@ -1084,6 +1155,7 @@
 
     private void AddNewWeek()
     {
+        errorMessage = null;
         var currentMax = AvailableWeeks.Count > 0 ? AvailableWeeks.Max() : (short)0;
         var nextWeek = (short)(currentMax + 1);
         if (nextWeek > MaxAllowedWeeks)
@@ -1092,9 +1164,23 @@
             return;
         }
 
-        activeWeek = nextWeek;
-        activeDay = 1;
-        AddExerciseToCurrentDay(nextWeek, 1);
+        var unlockedSlot = GetFirstUnlockedSlot(nextWeek);
+        if (unlockedSlot.HasValue)
+        {
+            maxTrackedWeek = Math.Max(maxTrackedWeek, unlockedSlot.Value.Week);
+            activeWeek = unlockedSlot.Value.Week;
+            activeDay = unlockedSlot.Value.Day;
+            if (!exercises.Any(e => e.WeekNumber == activeWeek))
+            {
+                AddExerciseToCurrentDay(activeWeek, activeDay);
+            }
+        }
+        else
+        {
+            maxTrackedWeek = Math.Max(maxTrackedWeek, nextWeek);
+            activeWeek = nextWeek;
+            activeDay = 1;
+        }
     }
 
     private void AddExerciseToCurrentDay(short? week = null, short? day = null)
@@ -1348,21 +1434,6 @@
             return;
         }
 
-        if (exercises.Count == 0)
-        {
-            await FailValidationAsync("Training plan must contain at least 1 exercise.");
-            return;
-        }
-
-        foreach (var ex in exercises)
-        {
-            if (string.IsNullOrWhiteSpace(ex.ExerciseName))
-            {
-                await FailValidationAsync($"Exercise at Week {ex.WeekNumber}, {GetDayName(ex.DayNumber)} is missing an Exercise Name.");
-                return;
-            }
-        }
-
         // Validate max weeks: "nếu như khoảng start day và end day là 1 tháng thì không được add số tuần nhiều hơn 1 tháng."
         var maxAllowedWeeks = MaxAllowedWeeks;
         if (exercises.Any(e => e.WeekNumber > maxAllowedWeeks))
@@ -1401,6 +1472,21 @@
                 {
                     await FailValidationAsync($"Upcoming week schedule required: You must schedule at least one exercise for Week {upcomingRequiredWeek} (the upcoming week) to ensure the trainee's schedule is not left empty.");
                 }
+                return;
+            }
+        }
+
+        if (exercises.Count == 0)
+        {
+            await FailValidationAsync("Training plan must contain at least 1 exercise.");
+            return;
+        }
+
+        foreach (var ex in exercises)
+        {
+            if (string.IsNullOrWhiteSpace(ex.ExerciseName))
+            {
+                await FailValidationAsync($"Exercise at Week {ex.WeekNumber}, {GetDayName(ex.DayNumber)} is missing an Exercise Name.");
                 return;
             }
         }

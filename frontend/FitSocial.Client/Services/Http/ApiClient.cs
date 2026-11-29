@@ -68,6 +68,7 @@ public class ApiClient
 
                 if (!string.IsNullOrWhiteSpace(message))
                 {
+                    ApiResponseReader.NotifyIfAccountLocked(status, message);
                     return new ApiResponse<T> { Success = false, Message = message, Errors = errors };
                 }
             }
@@ -161,7 +162,13 @@ public class ApiClient
         {
             var current = _navigation.Uri;
             if (current.Contains("/admin", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ApiResponseReader.IsStaffLockoutActive)
+                {
+                    return;
+                }
                 _navigation.NavigateTo("/admin/login", forceLoad: true);
+            }
             else
                 _navigation.NavigateTo("/login", forceLoad: true);
         }

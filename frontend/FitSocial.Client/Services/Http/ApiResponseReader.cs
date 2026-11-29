@@ -1,3 +1,5 @@
+using System;
+using System.Net;
 using System.Text.Json;
 using FitSocial.Client.Models.Common;
 
@@ -9,6 +11,19 @@ namespace FitSocial.Client.Services.Http;
 /// </summary>
 public static class ApiResponseReader
 {
+    public static event Action<string?>? OnAccountLocked;
+    public static bool IsStaffLockoutActive { get; set; }
+
+    public static void NotifyIfAccountLocked(HttpStatusCode statusCode, string? message)
+    {
+        if ((statusCode == HttpStatusCode.Unauthorized || statusCode == HttpStatusCode.Forbidden) &&
+            !string.IsNullOrWhiteSpace(message) &&
+            message.Contains("locked", StringComparison.OrdinalIgnoreCase))
+        {
+            OnAccountLocked?.Invoke(message);
+        }
+    }
+
     public static async Task<(ApiResponse<T>? Result, string? RawPreview)> ReadAsync<T>(HttpResponseMessage response)
     {
         string raw;
@@ -31,10 +46,18 @@ public static class ApiResponseReader
         {
             var parsed = JsonSerializer.Deserialize<ApiResponse<T>>(
                 raw, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (!response.IsSuccessStatusCode)
+            {
+                NotifyIfAccountLocked(response.StatusCode, parsed?.Message ?? preview);
+            }
             return (parsed, preview);
         }
         catch
         {
+            if (!response.IsSuccessStatusCode)
+            {
+                NotifyIfAccountLocked(response.StatusCode, preview);
+            }
             return (null, preview);
         }
     }

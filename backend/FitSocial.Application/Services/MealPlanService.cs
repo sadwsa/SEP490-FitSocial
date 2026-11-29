@@ -259,7 +259,7 @@ public class MealPlanService : IMealPlanService
                 SortOrder = i.SortOrder
             }).ToList();
 
-        var today = (asOfDate ?? DateTime.Today).Date;
+        var today = (asOfDate ?? GetBusinessToday()).Date;
 
         ValidatePlanConstraints(existingPlan.OrderDetails, effectiveStartDate, effectiveEndDate, itemsToCheck, isUpdate: true, asOfDate: today);
 
@@ -276,60 +276,87 @@ public class MealPlanService : IMealPlanService
             }
         }
 
-        // Rule: Cannot delete or modify meal items scheduled for today or in the past
-        if (dto.Items != null && existingPlan.StartDate.HasValue)
+        // Rule: Cannot delete, modify, or add new meal items scheduled for today or in the past
+        if (dto.Items != null)
         {
-            var baseStart = existingPlan.StartDate.Value;
-            foreach (var existingItem in existingPlan.MealPlanItems)
+            if (existingPlan.StartDate.HasValue)
             {
-                var itemDate = GetSessionDate(baseStart, existingItem.WeekNumber ?? 1, existingItem.DayNumber ?? 1);
-                if (itemDate.Date <= today)
+                var baseStart = existingPlan.StartDate.Value;
+                foreach (var existingItem in existingPlan.MealPlanItems)
                 {
-                    var matchedIncoming = dto.Items.FirstOrDefault(i =>
-                        i.MealPlanItemId.HasValue && i.MealPlanItemId.Value == existingItem.MealPlanItemId);
-
-                    if (matchedIncoming == null)
+                    var itemDate = GetSessionDate(baseStart, existingItem.WeekNumber ?? 1, existingItem.DayNumber ?? 1);
+                    if (itemDate.Date <= today)
                     {
-                        // Fallback matching: If client omitted MealPlanItemId, match unlinked item on the same week, day and meal type
-                        matchedIncoming = dto.Items.FirstOrDefault(i =>
-                            !i.MealPlanItemId.HasValue &&
-                            i.WeekNumber == (existingItem.WeekNumber ?? 1) &&
-                            i.DayNumber == (existingItem.DayNumber ?? 1) &&
-                            string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(i.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal));
+                        var matchedIncoming = dto.Items.FirstOrDefault(i =>
+                            i.MealPlanItemId.HasValue && i.MealPlanItemId.Value == existingItem.MealPlanItemId);
 
                         if (matchedIncoming == null)
                         {
+                            // Fallback matching: If client omitted MealPlanItemId, match unlinked item on the same week, day and meal type
                             matchedIncoming = dto.Items.FirstOrDefault(i =>
                                 !i.MealPlanItemId.HasValue &&
                                 i.WeekNumber == (existingItem.WeekNumber ?? 1) &&
                                 i.DayNumber == (existingItem.DayNumber ?? 1) &&
-                                string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase));
+                                string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(i.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal));
+
+                            if (matchedIncoming == null)
+                            {
+                                matchedIncoming = dto.Items.FirstOrDefault(i =>
+                                    !i.MealPlanItemId.HasValue &&
+                                    i.WeekNumber == (existingItem.WeekNumber ?? 1) &&
+                                    i.DayNumber == (existingItem.DayNumber ?? 1) &&
+                                    string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase));
+                            }
+
+                            if (matchedIncoming != null)
+                            {
+                                matchedIncoming.MealPlanItemId = existingItem.MealPlanItemId;
+                            }
                         }
 
-                        if (matchedIncoming != null)
+                        if (matchedIncoming == null)
                         {
-                            matchedIncoming.MealPlanItemId = existingItem.MealPlanItemId;
+                            throw new ValidationException(
+                                $"Cannot delete meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
+                        }
+
+                        bool isModified =
+                            !string.Equals(matchedIncoming.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal) ||
+                            !string.Equals(matchedIncoming.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                            matchedIncoming.WeekNumber != (existingItem.WeekNumber ?? 1) ||
+                            matchedIncoming.DayNumber != (existingItem.DayNumber ?? 1) ||
+                            matchedIncoming.Calories != existingItem.Calories;
+
+                        if (isModified)
+                        {
+                            throw new ValidationException(
+                                $"Cannot modify meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
                         }
                     }
+                }
+            }
 
-                    if (matchedIncoming == null)
+            if (effectiveStartDate.HasValue)
+            {
+                var existingIds = existingPlan.MealPlanItems
+                    .Select(i => i.MealPlanItemId)
+                    .ToHashSet();
+
+                foreach (var incomingItem in dto.Items)
+                {
+                    bool isNew = !incomingItem.MealPlanItemId.HasValue ||
+                                 incomingItem.MealPlanItemId.Value == Guid.Empty ||
+                                 !existingIds.Contains(incomingItem.MealPlanItemId.Value);
+
+                    if (isNew)
                     {
-                        throw new ValidationException(
-                            $"Cannot delete meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
-                    }
-
-                    bool isModified =
-                        !string.Equals(matchedIncoming.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal) ||
-                        !string.Equals(matchedIncoming.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                        matchedIncoming.WeekNumber != (existingItem.WeekNumber ?? 1) ||
-                        matchedIncoming.DayNumber != (existingItem.DayNumber ?? 1) ||
-                        matchedIncoming.Calories != existingItem.Calories;
-
-                    if (isModified)
-                    {
-                        throw new ValidationException(
-                            $"Cannot modify meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
+                        var newItemDate = GetSessionDate(effectiveStartDate.Value, incomingItem.WeekNumber, incomingItem.DayNumber);
+                        if (newItemDate.Date <= today)
+                        {
+                            throw new ValidationException(
+                                $"Cannot add new meal items to today or past dates ({newItemDate:dd/MM/yyyy}). Only upcoming days can be scheduled.");
+                        }
                     }
                 }
             }
@@ -366,6 +393,15 @@ public class MealPlanService : IMealPlanService
                     var existingItem = existingPlan.MealPlanItems.FirstOrDefault(i => i.MealPlanItemId == itemDto.MealPlanItemId.Value);
                     if (existingItem != null)
                     {
+                        if (existingPlan.StartDate.HasValue)
+                        {
+                            var sDate = GetSessionDate(existingPlan.StartDate.Value, existingItem.WeekNumber ?? 1, existingItem.DayNumber ?? 1);
+                            if (sDate.Date <= today)
+                            {
+                                continue;
+                            }
+                        }
+
                         existingItem.WeekNumber = itemDto.WeekNumber;
                         existingItem.DayNumber = itemDto.DayNumber;
                         existingItem.MealType = itemDto.MealType?.Trim() ?? existingItem.MealType;
@@ -460,7 +496,7 @@ public class MealPlanService : IMealPlanService
                 throw new ValidationException($"Meal plan cannot exceed {maxWeeks} weeks for the selected {totalDays}-day period (highest week found: {highest}).");
             }
 
-            var effectiveDate = (asOfDate ?? DateTime.Today).Date;
+            var effectiveDate = (asOfDate ?? GetBusinessToday()).Date;
             var startMonday = GetStartMonday(startDate.Value.Date);
 
             short upcomingWeek;
@@ -478,6 +514,20 @@ public class MealPlanService : IMealPlanService
             {
                 var hasUpcomingWeekMeal = itemList.Any(e =>
                     e.WeekNumber == upcomingWeek && !string.IsNullOrWhiteSpace(e.FoodDescription));
+
+                if (!hasUpcomingWeekMeal && !isUpdate && effectiveDate >= startMonday && endDate.Value.Date >= effectiveDate)
+                {
+                    for (short w = 1; w <= maxWeeks; w++)
+                    {
+                        if (GetSessionDate(startDate.Value.Date, w, 7).Date > effectiveDate)
+                        {
+                            upcomingWeek = w;
+                            hasUpcomingWeekMeal = itemList.Any(e =>
+                                e.WeekNumber == upcomingWeek && !string.IsNullOrWhiteSpace(e.FoodDescription));
+                            break;
+                        }
+                    }
+                }
 
                 if (!hasUpcomingWeekMeal)
                 {

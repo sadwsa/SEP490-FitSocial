@@ -222,7 +222,7 @@ public class TrainingPlanService : ITrainingPlanService
             VideoTutorialId = e.VideoTutorialId
         }).ToList();
 
-        var today = (asOfDate ?? DateTime.Today).Date;
+        var today = (asOfDate ?? GetBusinessToday()).Date;
 
         ValidatePlanConstraints(existingPlan.OrderDetails, effectiveStartDate, effectiveEndDate, exercisesToCheck, isUpdate: true, asOfDate: today);
 
@@ -1604,6 +1604,20 @@ public class TrainingPlanService : ITrainingPlanService
             {
                 var hasUpcomingWeekSession = exerciseList.Any(e =>
                     e.WeekNumber == upcomingWeek && !string.IsNullOrWhiteSpace(e.ExerciseName));
+
+                if (!hasUpcomingWeekSession && !isUpdate && effectiveDate >= startMonday && endDate.Value.Date >= effectiveDate)
+                {
+                    for (short w = 1; w <= maxWeeks; w++)
+                    {
+                        if (GetSessionDate(startDate.Value.Date, w, 7).Date > effectiveDate)
+                        {
+                            upcomingWeek = w;
+                            hasUpcomingWeekSession = exerciseList.Any(e =>
+                                e.WeekNumber == upcomingWeek && !string.IsNullOrWhiteSpace(e.ExerciseName));
+                            break;
+                        }
+                    }
+                }
 
                 if (!hasUpcomingWeekSession)
                 {

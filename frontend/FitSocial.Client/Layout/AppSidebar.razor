@@ -135,8 +135,11 @@
             return false;
         }
 
-        // Đường dẫn hiện tại, bỏ query + hash, tách thành các đoạn
+        // Đường dẫn hiện tại, tách query + path
         var relativePath = Navigation.ToBaseRelativePath(Navigation.Uri).ToLowerInvariant();
+        var queryPart = relativePath.Contains('?') ? relativePath.Split('?', 2)[1].Split('#')[0] : string.Empty;
+        bool isFromMyPackages = queryPart.Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Any(q => q == "from=my-packages");
         var path = relativePath.Split('?')[0].Split('#')[0].Trim('/');
         var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var root = segments.Length > 0 ? segments[0] : string.Empty;
@@ -153,10 +156,10 @@
             Guid.TryParse(segments[1], out _);
 
         // /training-packages/... (dành cho Coach quản lý gói: /training-packages, /training-packages/edit/...)
-        // Xem chi tiết gói thuộc luồng Package List nên loại trừ isPackageDetail.
+        // Nếu đi từ My Packages (?from=my-packages) vào xem chi tiết gói thì vẫn giữ active ở My Packages.
         bool isCoachPackageFlow =
             root == "training-packages" &&
-            !isPackageDetail &&
+            (!isPackageDetail || isFromMyPackages) &&
             !segments.Contains("marketplace") &&
             !segments.Contains("purchased");
 
@@ -170,7 +173,7 @@
             "package-list" =>
                 root == "packages" ||
                 (root == "training-packages" && segments.Contains("marketplace")) ||
-                isPackageDetail ||
+                (isPackageDetail && !isFromMyPackages) ||
                 isBuyingFlow,
 
             "my-packages" => isCoachPackageFlow || isPlanFlow,

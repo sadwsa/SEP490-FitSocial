@@ -192,29 +192,29 @@
                                 var chartH = h - padBottom - padTop;
                                 var stepX = pts.Count > 1 ? (w - 40.0) / (pts.Count - 1) : 0;
 
-                                // Build polyline points
+                                // Build polyline points (always use InvariantCulture so SVG receives '.' decimal separator)
                                 var totalPoints = string.Join(" ", pts.Select((p, idx) => {
-                                    var x = 20.0 + idx * stepX;
+                                    var x = pts.Count > 1 ? 20.0 + idx * stepX : w / 2.0;
                                     var y = padTop + chartH - ((double)(p.TotalGMV / maxGmv) * chartH);
-                                    return $"{x:F1},{y:F1}";
+                                    return $"{SvgNum(x)},{SvgNum(y)}";
                                 }));
 
                                 var packagePoints = string.Join(" ", pts.Select((p, idx) => {
-                                    var x = 20.0 + idx * stepX;
+                                    var x = pts.Count > 1 ? 20.0 + idx * stepX : w / 2.0;
                                     var y = padTop + chartH - ((double)(p.TraineePackageGMV / maxGmv) * chartH);
-                                    return $"{x:F1},{y:F1}";
+                                    return $"{SvgNum(x)},{SvgNum(y)}";
                                 }));
 
                                 var coachPoints = string.Join(" ", pts.Select((p, idx) => {
-                                    var x = 20.0 + idx * stepX;
+                                    var x = pts.Count > 1 ? 20.0 + idx * stepX : w / 2.0;
                                     var y = padTop + chartH - ((double)(p.CoachSubscriptionRevenue / maxGmv) * chartH);
-                                    return $"{x:F1},{y:F1}";
+                                    return $"{SvgNum(x)},{SvgNum(y)}";
                                 }));
 
                                 var refundPoints = string.Join(" ", pts.Select((p, idx) => {
-                                    var x = 20.0 + idx * stepX;
+                                    var x = pts.Count > 1 ? 20.0 + idx * stepX : w / 2.0;
                                     var y = padTop + chartH - ((double)(p.ApprovedRefunds / maxGmv) * chartH);
-                                    return $"{x:F1},{y:F1}";
+                                    return $"{SvgNum(x)},{SvgNum(y)}";
                                 }));
 
                                 <svg class="svg-chart" viewBox="0 0 800 220" preserveAspectRatio="none">
@@ -226,9 +226,9 @@
                                     </defs>
 
                                     <!-- Grid Lines -->
-                                    <line x1="20" y1="@(padTop)" x2="780" y2="@(padTop)" stroke="#f1f5f9" stroke-dasharray="3,3" />
-                                    <line x1="20" y1="@(padTop + chartH * 0.5)" x2="780" y2="@(padTop + chartH * 0.5)" stroke="#f1f5f9" stroke-dasharray="3,3" />
-                                    <line x1="20" y1="@(padTop + chartH)" x2="780" y2="@(padTop + chartH)" stroke="#e2e8f0" />
+                                    <line x1="20" y1="@SvgNum(padTop)" x2="780" y2="@SvgNum(padTop)" stroke="#f1f5f9" stroke-dasharray="3,3" />
+                                    <line x1="20" y1="@SvgNum(padTop + chartH * 0.5)" x2="780" y2="@SvgNum(padTop + chartH * 0.5)" stroke="#f1f5f9" stroke-dasharray="3,3" />
+                                    <line x1="20" y1="@SvgNum(padTop + chartH)" x2="780" y2="@SvgNum(padTop + chartH)" stroke="#e2e8f0" />
 
                                     <!-- Area Fill for Total GMV -->
                                     @if (pts.Count > 1)
@@ -236,7 +236,7 @@
                                         var firstX = 20.0;
                                         var lastX = 20.0 + (pts.Count - 1) * stepX;
                                         var baseY = padTop + chartH;
-                                        var areaPath = $"M {firstX},{baseY} L {totalPoints} L {lastX},{baseY} Z";
+                                        var areaPath = $"M {SvgNum(firstX)},{SvgNum(baseY)} L {totalPoints} L {SvgNum(lastX)},{SvgNum(baseY)} Z";
                                         <path d="@areaPath" fill="url(#gmvAreaGrad)" />
                                     }
 
@@ -250,10 +250,10 @@
                                     @for (int i = 0; i < pts.Count; i++)
                                     {
                                         var p = pts[i];
-                                        var cx = 20.0 + i * stepX;
+                                        var cx = pts.Count > 1 ? 20.0 + i * stepX : w / 2.0;
                                         var cy = padTop + chartH - ((double)(p.TotalGMV / maxGmv) * chartH);
 
-                                        <circle cx="@cx" cy="@cy" r="4" fill="#ffffff" stroke="#FF5500" stroke-width="2"
+                                        <circle cx="@SvgNum(cx)" cy="@SvgNum(cy)" r="4" fill="#ffffff" stroke="#FF5500" stroke-width="2"
                                                 style="cursor:pointer;"
                                                 @onmouseover="() => hoveredPoint = p"
                                                 @onmouseout="() => hoveredPoint = null" />
@@ -261,7 +261,7 @@
                                         <!-- X-axis Labels (sample every few if too many) -->
                                         @if (pts.Count <= 14 || i % Math.Ceiling(pts.Count / 10.0) == 0 || i == pts.Count - 1)
                                         {
-                                            @:<text x="@cx" y="@(h - 5)" font-size="10" fill="#64748b" text-anchor="middle">@p.PeriodLabel</text>
+                                            @:<text x="@SvgNum(cx)" y="@SvgNum(h - 5)" font-size="10" fill="#64748b" text-anchor="middle">@p.PeriodLabel</text>
                                         }
                                     }
                                 </svg>
@@ -304,13 +304,13 @@
                                     
                                     <!-- Trainee Package Segment (Blue) -->
                                     <circle cx="85" cy="85" r="55" fill="none" stroke="#3b82f6" stroke-width="24"
-                                            stroke-dasharray="@pkgStroke.ToString("F1") @circ.ToString("F1")"
+                                            stroke-dasharray="@SvgNum(pkgStroke) @SvgNum(circ)"
                                             stroke-dashoffset="0" />
 
                                     <!-- Coach Plan Segment (Orange) -->
                                     <circle cx="85" cy="85" r="55" fill="none" stroke="#FF5500" stroke-width="24"
-                                            stroke-dasharray="@coachStroke.ToString("F1") @circ.ToString("F1")"
-                                            stroke-dashoffset="@((-pkgStroke).ToString("F1"))" />
+                                            stroke-dasharray="@SvgNum(coachStroke) @SvgNum(circ)"
+                                            stroke-dashoffset="@SvgNum(-pkgStroke)" />
                                 </svg>
                                 <div class="donut-center-text">
                                     <span class="donut-center-label">Platform GMV</span>
@@ -660,6 +660,9 @@
             LoadingService.Hide();
         }
     }
+
+    private static string SvgNum(double value) =>
+        value.ToString("F1", CultureInfo.InvariantCulture);
 
     private string FormatCurrency(decimal amount)
     {

@@ -274,6 +274,30 @@
 
                         <!-- Active Day Menu Container -->
                         <div class="bg-gray-50/80 border border-gray-200 rounded-2xl p-4 sm:p-5 space-y-4">
+                            @if (IsCurrentDayLocked)
+                            {
+                                <div class="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl flex items-center justify-between text-amber-900 text-xs">
+                                    <div class="flex items-center gap-2.5">
+                                        <div class="w-7 h-7 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center flex-shrink-0">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                                            </svg>
+                                        </div>
+                                        <div>
+                                            <p class="font-bold text-amber-950">
+                                                Meal schedule on @GetSessionDate(activeWeek, activeDay).ToString("dd/MM/yyyy") is locked
+                                            </p>
+                                            <p class="text-[11px] text-amber-800">
+                                                Meals scheduled for today or in the past cannot be modified or deleted.
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <span class="px-2.5 py-1 bg-amber-200 text-amber-950 rounded-lg font-black uppercase text-[10px] flex-shrink-0">
+                                        Read-Only
+                                    </span>
+                                </div>
+                            }
+
                             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-200/60 pb-3">
                                 <div>
                                     <div class="flex items-center gap-2">
@@ -494,6 +518,8 @@
     private List<CreateMealPlanItemDto> items = new();
     private short activeWeek = 1;
     private short activeDay = 1;
+    private short maxTrackedWeek = 1;
+    private short initialLoadedMaxWeek = 0;
 
     private bool isFetchingInitial = false;
     private bool isSaving = false;
@@ -537,9 +563,14 @@
     {
         get
         {
-            var weeks = items.Select(e => e.WeekNumber).Distinct().ToList();
-            if (!weeks.Contains(1)) weeks.Add(1);
-            return weeks.OrderBy(w => w).ToList();
+            short maxItemWeek = items.Count > 0 ? items.Max(e => e.WeekNumber) : (short)1;
+            short highestWeek = Math.Max((short)1, Math.Max(maxTrackedWeek, Math.Max(activeWeek, maxItemWeek)));
+            var weeks = new List<short>(highestWeek);
+            for (short w = 1; w <= highestWeek; w++)
+            {
+                weeks.Add(w);
+            }
+            return weeks;
         }
     }
 
@@ -578,21 +609,45 @@
 
     private bool IsDayLocked(short weekNumber, short dayNumber)
     {
-        if (Mode != "update") return false;
         return GetSessionDate(weekNumber, dayNumber).Date <= DateTime.Today.Date;
     }
 
     private bool IsCurrentDayLocked => IsDayLocked(activeWeek, activeDay);
+
+    private (short Week, short Day)? GetFirstUnlockedSlot(short startFromWeek = 1)
+    {
+        var maxWeeks = (short)MaxAllowedWeeks;
+        for (short w = Math.Max((short)1, startFromWeek); w <= maxWeeks; w++)
+        {
+            for (short d = 1; d <= 7; d++)
+            {
+                if (!IsDayLocked(w, d))
+                {
+                    return (w, d);
+                }
+            }
+        }
+        return null;
+    }
 
     private short GetUpcomingRequiredWeek()
     {
         var baseDate = startDate ?? DateTime.Today;
         var startMonday = GetStartMonday(baseDate);
         var today = DateTime.Today.Date;
+
+        if (Mode != "update")
+        {
+            var firstUnlocked = GetFirstUnlockedSlot(1);
+            return firstUnlocked?.Week ?? 1;
+        }
+
         if (today < startMonday)
         {
-            return 1;
+            var nextAfterInitial = (short)(initialLoadedMaxWeek + 1);
+            return nextAfterInitial <= MaxAllowedWeeks ? nextAfterInitial : (short)1;
         }
+
         var daysDiff = (today - startMonday).Days;
         var currentWeek = (short)((daysDiff / 7) + 1);
         return (short)(currentWeek + 1);
@@ -630,7 +685,11 @@
                 planTitle = plan.Title ?? string.Empty;
                 planDescription = plan.Description ?? string.Empty;
                 startDate = plan.StartDate ?? DateTime.Today;
-                endDate = plan.EndDate ?? DateTime.Today.AddDays(PackageDurationDays ?? 30);
+                var duration = (PackageDurationDays.HasValue && PackageDurationDays.Value > 0) ? PackageDurationDays.Value : 30;
+                var expectedEndDate = startDate.Value.Date.AddDays(duration - 1);
+                endDate = (!plan.EndDate.HasValue || plan.EndDate.Value.Date < expectedEndDate)
+                    ? expectedEndDate
+                    : plan.EndDate;
                 planStatus = plan.Status ?? "ACTIVE";
 
                 items.Clear();
@@ -656,6 +715,8 @@
 
                 if (items.Count > 0)
                 {
+                    initialLoadedMaxWeek = items.Max(e => e.WeekNumber);
+                    maxTrackedWeek = Math.Max((short)1, initialLoadedMaxWeek);
                     var unlockedItem = items.FirstOrDefault(i => !IsDayLocked(i.WeekNumber, i.DayNumber));
                     if (unlockedItem != null)
                     {
@@ -670,7 +731,21 @@
                 }
                 else
                 {
-                    AddMealToCurrentDay(1, 1);
+                    initialLoadedMaxWeek = 0;
+                    var firstUnlocked = GetFirstUnlockedSlot(1);
+                    if (firstUnlocked.HasValue)
+                    {
+                        maxTrackedWeek = firstUnlocked.Value.Week;
+                        activeWeek = firstUnlocked.Value.Week;
+                        activeDay = firstUnlocked.Value.Day;
+                        AddMealToCurrentDay(activeWeek, activeDay);
+                    }
+                    else
+                    {
+                        maxTrackedWeek = 1;
+                        activeWeek = 1;
+                        activeDay = 1;
+                    }
                 }
             }
             else
@@ -701,13 +776,26 @@
 
         planStatus = "ACTIVE";
         items.Clear();
-        activeWeek = 1;
-        activeDay = 1;
+        initialLoadedMaxWeek = 0;
 
-        // Default 3 meals for Day 1
-        items.Add(new CreateMealPlanItemDto { WeekNumber = 1, DayNumber = 1, MealType = "Breakfast", FoodDescription = "Oatmeal, unsweetened yogurt, berries", Calories = 400 });
-        items.Add(new CreateMealPlanItemDto { WeekNumber = 1, DayNumber = 1, MealType = "Lunch", FoodDescription = "150g grilled chicken breast, 1 cup brown rice, steamed broccoli", Calories = 550 });
-        items.Add(new CreateMealPlanItemDto { WeekNumber = 1, DayNumber = 1, MealType = "Dinner", FoodDescription = "150g grilled salmon, mixed salad with olive oil", Calories = 450 });
+        var firstUnlocked = GetFirstUnlockedSlot(1);
+        if (firstUnlocked.HasValue)
+        {
+            maxTrackedWeek = firstUnlocked.Value.Week;
+            activeWeek = firstUnlocked.Value.Week;
+            activeDay = firstUnlocked.Value.Day;
+
+            // Default 3 meals for the first unlocked day
+            items.Add(new CreateMealPlanItemDto { WeekNumber = activeWeek, DayNumber = activeDay, MealType = "Breakfast", FoodDescription = "Oatmeal, unsweetened yogurt, berries", Calories = 400 });
+            items.Add(new CreateMealPlanItemDto { WeekNumber = activeWeek, DayNumber = activeDay, MealType = "Lunch", FoodDescription = "150g grilled chicken breast, 1 cup brown rice, steamed broccoli", Calories = 550 });
+            items.Add(new CreateMealPlanItemDto { WeekNumber = activeWeek, DayNumber = activeDay, MealType = "Dinner", FoodDescription = "150g grilled salmon, mixed salad with olive oil", Calories = 450 });
+        }
+        else
+        {
+            maxTrackedWeek = 1;
+            activeWeek = 1;
+            activeDay = 1;
+        }
     }
 
     private void SelectWeek(short week)
@@ -723,6 +811,7 @@
 
     private void AddNewWeek()
     {
+        errorMessage = null;
         var currentMax = AvailableWeeks.Count > 0 ? AvailableWeeks.Max() : (short)0;
         var nextWeek = (short)(currentMax + 1);
         if (nextWeek > MaxAllowedWeeks)
@@ -731,9 +820,23 @@
             return;
         }
 
-        activeWeek = nextWeek;
-        activeDay = 1;
-        AddMealToCurrentDay(nextWeek, 1);
+        var unlockedSlot = GetFirstUnlockedSlot(nextWeek);
+        if (unlockedSlot.HasValue)
+        {
+            maxTrackedWeek = Math.Max(maxTrackedWeek, unlockedSlot.Value.Week);
+            activeWeek = unlockedSlot.Value.Week;
+            activeDay = unlockedSlot.Value.Day;
+            if (!items.Any(i => i.WeekNumber == activeWeek))
+            {
+                AddMealToCurrentDay(activeWeek, activeDay);
+            }
+        }
+        else
+        {
+            maxTrackedWeek = Math.Max(maxTrackedWeek, nextWeek);
+            activeWeek = nextWeek;
+            activeDay = 1;
+        }
     }
 
     private void AddMealToCurrentDay(short? week = null, short? day = null)

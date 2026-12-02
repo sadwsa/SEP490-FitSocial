@@ -100,7 +100,7 @@ public class AuthService : IAuthService
         var body = $@"
             <div style=""font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;"">
                 <div style=""text-align: center; margin-bottom: 20px;"">
-                    <img src=""https://res.cloudinary.com/avvuvfw6/image/upload/v1789397609/fitsocial/credentials/Logo_FitSocial_agntvx.jpg"" alt=""FitConnect"" style=""width: 72px; height: 72px; border-radius: 16px;"" />
+                    <img src=""https://res.cloudinary.com/avvuvfw6/image/upload/v1795368774/fitsocial/posts/images/b9ptdmtfuuawi3kxv4k7.png"" alt=""FitConnect"" style=""width: 72px; height: 72px; border-radius: 16px;"" />
                     <h2 style=""color: #FF5722; margin: 8px 0 0;"">FitConnect</h2>
                     <p style=""color: #666; margin: 5px 0 0;"">Sports & Fitness Community</p>
                 </div>
@@ -455,8 +455,7 @@ public class AuthService : IAuthService
             FaceImageUrl = request.FaceImageUrl,
             FaceImageLeftUrl = request.FaceImageLeftUrl,
             FaceImageRightUrl = request.FaceImageRightUrl,
-            FaceImageTopUrl = request.FaceImageTopUrl,
-            FaceImageBottomUrl = request.FaceImageBottomUrl
+            Email = normalizedEmail
         });
         var ekycOk = ekycResult.Success;
         if (!ekycOk)
@@ -739,6 +738,27 @@ public class AuthService : IAuthService
                         Data = blockedData
                     };
                 }
+                if (string.Equals(user.RoleCode?.Trim(), RoleConstants.Coach, StringComparison.OrdinalIgnoreCase))
+                {
+                    var hasActiveSubscription = false;
+                    if (_coachUpgrades != null)
+                    {
+                        var latestUpgrade = await _coachUpgrades.GetLatestFinishedByCoachIdAsync(user.UserId);
+                        hasActiveSubscription = latestUpgrade != null && latestUpgrade.Status == "ACTIVE";
+                    }
+                    if (!hasActiveSubscription)
+                    {
+                        return ApiResponseDto<AuthResponseDto>.Fail("Payment required to activate your coach account.");
+                    }
+
+                    var profile = await _coachProfiles.GetByIdAsync(user.UserId);
+                    var approval = profile?.ApprovalStatus?.Trim().ToUpperInvariant();
+                    if (approval == "PENDING")
+                        return ApiResponseDto<AuthResponseDto>.Fail("Your account application is currently under credential verification. Please check back later.");
+                    if (approval == "REJECTED")
+                        return ApiResponseDto<AuthResponseDto>.Fail("Your coach application has been rejected. Please check your email for details and resubmission instructions.");
+                }
+
                 return ApiResponseDto<AuthResponseDto>.Fail("This account has been locked. Please contact an administrator.");
             }
 
@@ -794,13 +814,13 @@ public class AuthService : IAuthService
             return ApiResponseDto<bool>.Ok(true, genericOk);
         }
 
-        var otpCode = await _otpService.GenerateOtpAsync(normalizedEmail, OtpConstants.PurposeResetPassword);
+        var otpCode = await _otpService.GenerateOtpAsync(normalizedEmail, OtpConstants.PurposeResetPassword, 5);
 
         var subject = "[FitConnect] Password reset verification code";
         var body = $@"
             <div style=""font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;"">
                 <div style=""text-align: center; margin-bottom: 20px;"">
-                    <img src=""https://res.cloudinary.com/avvuvfw6/image/upload/v1789397609/fitsocial/credentials/Logo_FitSocial_agntvx.jpg"" alt=""FitConnect"" style=""width: 72px; height: 72px; border-radius: 16px;"" />
+                    <img src=""https://res.cloudinary.com/avvuvfw6/image/upload/v1795368774/fitsocial/posts/images/b9ptdmtfuuawi3kxv4k7.png"" alt=""FitConnect"" style=""width: 72px; height: 72px; border-radius: 16px;"" />
                     <h2 style=""color: #FF5722; margin: 8px 0 0;"">FitConnect</h2>
                     <p style=""color: #666; margin: 5px 0 0;"">Sports & Fitness Community</p>
                 </div>

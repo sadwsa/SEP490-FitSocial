@@ -5,7 +5,6 @@
 @inject FitSocial.Client.Services.TrainingPlans.ITrainingPlanClientService TrainingPlanService
 @inject FitSocial.Client.Services.Files.IFileUploadService FileUploadService
 @inject NavigationManager Navigation
-@inject AuthenticationStateProvider AuthStateProvider
 @inject AppShellContext Shell
 @using FitSocial.Client.Layout
 @using FitSocial.Client.Models.TrainingPlans
@@ -15,10 +14,19 @@
     <!-- Toast Notification -->
     @if (!string.IsNullOrWhiteSpace(toastMessage))
     {
-        <div class="fixed top-5 left-1/2 transform -translate-x-1/2 z-[100] flex items-center gap-3 px-5 py-3 bg-emerald-600 text-white font-medium text-sm rounded-2xl shadow-xl transition-all duration-300 animate-in fade-in slide-in-from-top-4">
-            <svg class="w-5 h-5 fill-current" viewBox="0 0 20 20">
-                <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"></path>
-            </svg>
+        <div class="fixed top-5 left-1/2 transform -translate-x-1/2 z-[200] flex items-center gap-3 px-5 py-3 @(toastIsError ? "bg-rose-600" : "bg-emerald-600") text-white font-medium text-sm rounded-2xl shadow-xl transition-all duration-300 animate-in fade-in slide-in-from-top-4">
+            @if (toastIsError)
+            {
+                <svg class="w-5 h-5 fill-current shrink-0" viewBox="0 0 20 20">
+                    <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"></path>
+                </svg>
+            }
+            else
+            {
+                <svg class="w-5 h-5 fill-current shrink-0" viewBox="0 0 20 20">
+                    <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"></path>
+                </svg>
+            }
             <span>@toastMessage</span>
         </div>
     }
@@ -95,22 +103,22 @@
             else
             {
                 <!-- BANNER: PROGRAM & TRAINING PROGRESS OVERVIEW (View Training Progress) -->
-                <div class="bg-white rounded-2xl p-6 shadow-xs border border-gray-100">
-                    <div class="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b border-gray-100">
-                        <div class="flex items-start gap-4">
+                <div class="bg-white rounded-2xl p-5 sm:p-6 shadow-xs border border-gray-100 overflow-hidden">
+                    <div class="flex flex-col gap-5 pb-5 border-b border-gray-100">
+                        <div class="flex items-start gap-4 min-w-0">
                             @if (!string.IsNullOrWhiteSpace(workoutPlan.PackageThumbnailUrl))
                             {
-                                <img src="@workoutPlan.PackageThumbnailUrl" alt="@workoutPlan.PackageTitle" class="w-20 h-20 rounded-2xl object-cover border border-gray-100 flex-shrink-0 shadow-xs" />
+                                <img src="@workoutPlan.PackageThumbnailUrl" alt="@workoutPlan.PackageTitle" class="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border border-gray-100 flex-shrink-0 shadow-xs" />
                             }
                             else
                             {
-                                <div class="w-20 h-20 rounded-2xl bg-orange-50 text-[#FF5500] flex items-center justify-center flex-shrink-0 font-black text-xl border border-orange-100">
+                                <div class="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-orange-50 text-[#FF5500] flex items-center justify-center flex-shrink-0 font-black text-xl border border-orange-100">
                                     FIT
                                 </div>
                             }
-                            <div>
-                                <div class="flex items-center gap-2 mb-1">
-                                    <span class="px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 uppercase tracking-wide">
+                            <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center gap-2 mb-1.5">
+                                    <span class="px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 uppercase tracking-wide whitespace-nowrap shrink-0">
                                         Enrolled Program
                                     </span>
                                     <span class="text-xs text-gray-400 flex items-center gap-1.5 flex-wrap">
@@ -126,11 +134,11 @@
                                         }
                                     </span>
                                 </div>
-                                <h1 class="text-xl sm:text-2xl font-black text-gray-900 leading-snug">@workoutPlan.PackageTitle</h1>
+                                <h1 class="text-xl sm:text-2xl font-black text-gray-900 leading-snug break-words">@workoutPlan.PackageTitle</h1>
                                 <p class="text-xs sm:text-sm text-gray-500 mt-1 line-clamp-2">@workoutPlan.PlanTitle - @(string.IsNullOrWhiteSpace(workoutPlan.PlanDescription) ? "Follow your scheduled exercises and complete daily sessions." : workoutPlan.PlanDescription)</p>
                                 @if (workoutPlan.StartDate.HasValue || workoutPlan.EndDate.HasValue)
                                 {
-                                    <div class="flex flex-wrap items-center gap-2 mt-2 text-xs">
+                                    <div class="flex flex-wrap items-center gap-2 mt-2.5 text-xs">
                                         <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-gray-100 text-gray-700 font-semibold border border-gray-200/80">
                                             <svg class="w-3.5 h-3.5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
                                             <span>@(workoutPlan.StartDate?.ToString("dd/MM/yyyy") ?? "—") → @(workoutPlan.EndDate?.ToString("dd/MM/yyyy") ?? "—")</span>
@@ -156,13 +164,16 @@
                         </div>
 
                         <!-- Progress & Adherence Summary Cards -->
-                        <div class="flex flex-col sm:flex-row items-stretch gap-3 md:min-w-[360px]">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 w-full">
                             <!-- Overall Progress -->
-                            <div class="bg-gray-50 border border-gray-200/70 rounded-2xl p-4 flex items-center gap-4 flex-1">
+                            <div class="bg-gray-50/90 border border-gray-200/70 rounded-2xl p-4 flex items-center gap-4 min-w-0">
                                 <div class="relative w-14 h-14 flex-shrink-0 flex items-center justify-center">
                                     <svg class="w-14 h-14 transform -rotate-90" viewBox="0 0 36 36">
                                         <path class="text-gray-200" stroke-width="3.5" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                                        <path class="text-[#FF5500] transition-all duration-700 ease-out" stroke-dasharray="@($"{workoutPlan.ProgressPercentage}, 100")" stroke-width="3.5" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                                        @if (workoutPlan.ProgressPercentage > 0)
+                                        {
+                                            <path class="text-[#FF5500] transition-all duration-700 ease-out" stroke-dasharray="@($"{workoutPlan.ProgressPercentage}, 100")" stroke-width="3.5" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                                        }
                                     </svg>
                                     <span class="absolute font-black text-xs text-gray-800">@($"{workoutPlan.ProgressPercentage:N0}%")</span>
                                 </div>
@@ -178,21 +189,24 @@
                             </div>
 
                             <!-- Adherence Rate -->
-                            <div class="bg-gray-50 border border-gray-200/70 rounded-2xl p-4 flex items-center gap-4 flex-1">
+                            <div class="bg-gray-50/90 border border-gray-200/70 rounded-2xl p-4 flex items-center gap-4 min-w-0">
                                 <div class="relative w-14 h-14 flex-shrink-0 flex items-center justify-center">
                                     <svg class="w-14 h-14 transform -rotate-90" viewBox="0 0 36 36">
                                         <path class="text-gray-200" stroke-width="3.5" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                                        <path class="@(workoutPlan.AdherenceRate >= 80 ? "text-emerald-500" : workoutPlan.AdherenceRate >= 50 ? "text-amber-500" : "text-rose-500") transition-all duration-700 ease-out" stroke-dasharray="@($"{workoutPlan.AdherenceRate}, 100")" stroke-width="3.5" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                                        @if (workoutPlan.AdherenceRate > 0)
+                                        {
+                                            <path class="@(workoutPlan.AdherenceRate >= 80 ? "text-emerald-500" : workoutPlan.AdherenceRate >= 50 ? "text-amber-500" : "text-rose-500") transition-all duration-700 ease-out" stroke-dasharray="@($"{workoutPlan.AdherenceRate}, 100")" stroke-width="3.5" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                                        }
                                     </svg>
                                     <span class="absolute font-black text-xs text-gray-800">@($"{workoutPlan.AdherenceRate:N0}%")</span>
                                 </div>
                                 <div class="flex-1 min-w-0">
                                     <span class="text-[10px] uppercase font-bold text-gray-400 block tracking-wider">Adherence Rate</span>
-                                    <p class="text-sm font-black text-gray-900 mt-0.5">
-                                        <span class="@(workoutPlan.AdherenceRate >= 80 ? "text-emerald-700" : "text-amber-700")">@workoutPlan.AdherenceRate%</span>
+                                    <p class="text-sm font-black text-gray-900 mt-0.5 flex items-center gap-2 flex-wrap">
+                                        <span class="@(workoutPlan.AdherenceRate >= 80 ? "text-emerald-700" : workoutPlan.AdherenceRate >= 50 ? "text-amber-700" : "text-rose-600")">@($"{workoutPlan.AdherenceRate:N0}%")</span>
                                         @if (workoutPlan.MissedExercisesCount > 0)
                                         {
-                                            <span class="text-[11px] font-normal text-rose-600 block">(@workoutPlan.MissedExercisesCount missed)</span>
+                                            <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-50 text-rose-600 border border-rose-200/70 whitespace-nowrap">@workoutPlan.MissedExercisesCount missed</span>
                                         }
                                     </p>
                                 </div>
@@ -393,8 +407,8 @@
                                             </p>
                                         }
 
-                                        <!-- Trainee Notes (if logged) -->
-                                        @if (!string.IsNullOrWhiteSpace(ex.TraineeNotes))
+                                        <!-- Trainee Notes (if logged, not duplicated by Missed Reason section) -->
+                                        @if (!string.IsNullOrWhiteSpace(ex.TraineeNotes) && (!IsDayPast(ex) || ex.IsCompleted || string.Equals(ex.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase) || string.Equals(ex.Status, "UNCOMPLETE", StringComparison.OrdinalIgnoreCase)))
                                         {
                                             <div class="text-xs text-emerald-800 bg-emerald-50/80 p-2.5 rounded-xl border border-emerald-200/60 mt-1 flex items-start gap-2">
                                                 <svg class="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.5L19 7.5V19a2 2 0 01-2 2z"></path></svg>
@@ -442,7 +456,7 @@
                                         }
 
                                         <!-- Missed Reason for Past Workout -->
-                                        @if (!ex.IsCompleted && IsDayPast(ex))
+                                        @if (!ex.IsCompleted && IsDayPast(ex) && !string.Equals(ex.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase) && !string.Equals(ex.Status, "UNCOMPLETE", StringComparison.OrdinalIgnoreCase))
                                         {
                                             <div class="mt-2.5 flex flex-col gap-1.5">
                                                 @if (!string.IsNullOrWhiteSpace(ex.TraineeNotes))
@@ -500,19 +514,38 @@
                                         }
                                         else if (string.Equals(ex.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase))
                                         {
-                                            <button type="button"
-                                                    @onclick="() => OpenSubmitProofModal(ex)"
-                                                    class="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 flex items-center gap-1.5 hover:bg-amber-100 transition cursor-pointer"
-                                                    title="Click to view or update your proof">
-                                                <span>⏳ Needs Review</span>
-                                            </button>
+                                            @if (CurrentDay?.IsToday ?? false)
+                                            {
+                                                <button type="button"
+                                                        @onclick="() => OpenSubmitProofModal(ex)"
+                                                        class="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 flex items-center gap-1.5 hover:bg-amber-100 transition cursor-pointer"
+                                                        title="Click to view or update your proof">
+                                                    <span>⏳ Needs Review</span>
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <span class="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 flex items-center gap-1.5 select-none"
+                                                      title="Submitted proof is waiting for coach review">
+                                                    <span>⏳ Pending Review</span>
+                                                </span>
+                                            }
                                         }
                                         else if (!(CurrentDay?.IsToday ?? false))
                                         {
                                             @* Past or future day: the Complete action is not available. *@
-                                            <span class="px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 select-none @(IsDayPast(ex) ? "bg-gray-100 text-gray-500 border-gray-200" : "bg-blue-50 text-blue-600 border-blue-100")">
-                                                @(IsDayPast(ex) ? "Missed" : "Upcoming")
-                                            </span>
+                                            @if (string.Equals(ex.Status, "UNCOMPLETE", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                <span class="px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 select-none bg-rose-50 text-rose-700 border-rose-200">
+                                                    Rejected
+                                                </span>
+                                            }
+                                            else
+                                            {
+                                                <span class="px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 select-none @(IsDayPast(ex) ? "bg-gray-100 text-gray-500 border-gray-200" : "bg-blue-50 text-blue-600 border-blue-100")">
+                                                    @(IsDayPast(ex) ? "Missed" : "Upcoming")
+                                                </span>
+                                            }
                                         }
                                         else
                                         {
@@ -565,6 +598,13 @@
                 </div>
 
                 <div class="p-5 flex flex-col gap-4 text-xs">
+                    @if (!string.IsNullOrWhiteSpace(proofErrorMessage))
+                    {
+                        <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                            @proofErrorMessage
+                        </div>
+                    }
+
                     <!-- File Upload -->
                     <div>
                         <label class="font-bold text-gray-700 block mb-1">Workout Photo or Video Proof: <span class="text-red-500">*</span></label>
@@ -628,6 +668,8 @@
     private bool isLoading = true;
     private string? errorMessage;
     private string? toastMessage;
+    private bool toastIsError = false;
+    private int _toastVersion = 0;
     private bool showReportCoachModal = false;
 
     private short selectedWeekNumber = 1;
@@ -686,12 +728,22 @@
         return date.HasValue && date.Value.Date < BusinessToday;
     }
 
+    private Guid _loadedOrderDetailsId;
+
     protected override async Task OnInitializedAsync()
     {
         // This page has no search bar -> disable shared topbar search
         Shell.ShowSearch = false;
+        await Task.CompletedTask;
+    }
 
-        await LoadWorkoutPlanAsync();
+    protected override async Task OnParametersSetAsync()
+    {
+        if (OrderDetailsId != Guid.Empty && OrderDetailsId != _loadedOrderDetailsId)
+        {
+            _loadedOrderDetailsId = OrderDetailsId;
+            await LoadWorkoutPlanAsync();
+        }
     }
 
     public void Dispose()
@@ -704,35 +756,44 @@
         isLoading = true;
         errorMessage = null;
 
-        var res = await TrainingPlanService.GetTraineeWorkoutPlanAsync(OrderDetailsId);
-        if (res.Success && res.Data != null)
+        try
         {
-            workoutPlan = res.Data;
-            if (workoutPlan.Weeks.Any())
+            var res = await TrainingPlanService.GetTraineeWorkoutPlanAsync(OrderDetailsId);
+            if (res.Success && res.Data != null)
             {
-                var todayWeek = workoutPlan.Weeks.FirstOrDefault(w => w.Days.Any(d => d.IsToday));
-                var todayDay = todayWeek?.Days.FirstOrDefault(d => d.IsToday);
-                if (todayWeek != null && todayDay != null)
+                workoutPlan = res.Data;
+                if (workoutPlan.Weeks.Any())
                 {
-                    selectedWeekNumber = todayWeek.WeekNumber;
-                    selectedDayNumber = todayDay.DayNumber;
-                }
-                else
-                {
-                    selectedWeekNumber = workoutPlan.Weeks.First().WeekNumber;
-                    if (workoutPlan.Weeks.First().Days.Any())
+                    var todayWeek = workoutPlan.Weeks.FirstOrDefault(w => w.Days.Any(d => d.IsToday));
+                    var todayDay = todayWeek?.Days.FirstOrDefault(d => d.IsToday);
+                    if (todayWeek != null && todayDay != null)
                     {
-                        selectedDayNumber = workoutPlan.Weeks.First().Days.First().DayNumber;
+                        selectedWeekNumber = todayWeek.WeekNumber;
+                        selectedDayNumber = todayDay.DayNumber;
+                    }
+                    else
+                    {
+                        selectedWeekNumber = workoutPlan.Weeks.First().WeekNumber;
+                        if (workoutPlan.Weeks.First().Days.Any())
+                        {
+                            selectedDayNumber = workoutPlan.Weeks.First().Days.First().DayNumber;
+                        }
                     }
                 }
             }
+            else
+            {
+                errorMessage = res.Message ?? "Failed to load workout plan.";
+            }
         }
-        else
+        catch (Exception ex)
         {
-            errorMessage = res.Message ?? "Failed to load workout plan.";
+            errorMessage = "Failed to load workout plan: " + ex.Message;
         }
-
-        isLoading = false;
+        finally
+        {
+            isLoading = false;
+        }
     }
 
     private void SelectWeek(short weekNumber)
@@ -755,107 +816,47 @@
         activeExercise = ex;
     }
 
-    private async Task HandleMarkComplete(TraineeWorkoutExerciseDto ex)
-    {
-        if (ex.IsCompleted) return; // Already completed, do nothing
-
-        // Only today's session can be marked complete; past and future days are read-only.
-        if (!(CurrentDay?.IsToday ?? false))
-        {
-            ShowToast("You can only complete today's workout.");
-            return;
-        }
-
-        togglingExerciseId = ex.TrainingPlanExerciseId;
-        var note = GetExerciseNote(ex.TrainingPlanExerciseId);
-        var dto = new ToggleWorkoutCompletionDto
-        {
-            TrainingPlanExerciseId = ex.TrainingPlanExerciseId,
-            LogDate = ex.ScheduledDate ?? CurrentDay?.ScheduledDate ?? BusinessToday,
-            Status = "COMPLETED",
-            Notes = string.IsNullOrWhiteSpace(note) ? null : note.Trim()
-        };
-
-        var res = await TrainingPlanService.ToggleWorkoutCompletionAsync(dto);
-        if (res.Success && res.Data != null)
-        {
-            ex.IsCompleted = res.Data.IsCompleted;
-            ex.WorkoutCompletionLogId = res.Data.WorkoutCompletionLogId;
-            ex.CompletedAt = res.Data.CompletedAt;
-            ex.Status = res.Data.Status;
-            ex.TraineeNotes = res.Data.Notes;
-            exerciseNotes.Remove(ex.TrainingPlanExerciseId);
-
-            if (workoutPlan != null)
-            {
-                workoutPlan.TotalExercisesCount = res.Data.TotalExercisesCount;
-                workoutPlan.CompletedExercisesCount = res.Data.CompletedExercisesCount;
-                int missed = workoutPlan.Weeks.Sum(w => w.Days.Sum(d => d.Exercises.Count(e => string.Equals(e.Status, "INCOMPLETE", StringComparison.OrdinalIgnoreCase))));
-                workoutPlan.MissedExercisesCount = missed;
-                workoutPlan.AdherenceRate = (workoutPlan.CompletedExercisesCount + missed) > 0
-                    ? Math.Round((double)workoutPlan.CompletedExercisesCount / (workoutPlan.CompletedExercisesCount + missed) * 100, 1)
-                    : 100;
-            }
-
-            // Recalculate day and week counts
-            if (CurrentDay != null)
-            {
-                CurrentDay.CompletedExercises = CurrentDay.Exercises.Count(e => e.IsCompleted);
-            }
-            if (CurrentWeek != null)
-            {
-                CurrentWeek.CompletedExercises = CurrentWeek.Days.Sum(d => d.CompletedExercises);
-            }
-
-            if (res.Data.ProgressPercentage >= 100)
-            {
-                ShowToast("🎉 Congratulations! You have completed 100% of your training plan!");
-            }
-            else
-            {
-                ShowToast($"Great job! Completed {ex.ExerciseName}!");
-            }
-        }
-        else
-        {
-            ShowToast(res.Message ?? "Unable to update workout status.");
-        }
-
-        togglingExerciseId = null;
-    }
-
     private async Task HandleSaveMissedReason(TraineeWorkoutExerciseDto ex)
     {
         var note = GetExerciseNote(ex.TrainingPlanExerciseId);
         if (string.IsNullOrWhiteSpace(note))
         {
-            ShowToast("Please enter the reason for missing this workout.");
+            ShowToast("Please enter the reason for missing this workout.", isError: true);
             return;
         }
 
         togglingExerciseId = ex.TrainingPlanExerciseId;
-        var dto = new ToggleWorkoutCompletionDto
+        try
         {
-            TrainingPlanExerciseId = ex.TrainingPlanExerciseId,
-            LogDate = ex.ScheduledDate ?? CurrentDay?.ScheduledDate ?? BusinessToday,
-            Status = "INCOMPLETE",
-            Notes = note.Trim()
-        };
+            var dto = new ToggleWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = ex.TrainingPlanExerciseId,
+                LogDate = ex.ScheduledDate ?? CurrentDay?.ScheduledDate ?? BusinessToday,
+                Status = "INCOMPLETE",
+                Notes = note.Trim()
+            };
 
-        var res = await TrainingPlanService.ToggleWorkoutCompletionAsync(dto);
-        if (res.Success && res.Data != null)
-        {
-            ex.Status = "INCOMPLETE";
-            ex.TraineeNotes = res.Data.Notes;
-            exerciseNotes.Remove(ex.TrainingPlanExerciseId);
-            ShowToast("Missed workout reason saved successfully!");
+            var res = await TrainingPlanService.ToggleWorkoutCompletionAsync(dto);
+            if (res.Success && res.Data != null)
+            {
+                ex.Status = "INCOMPLETE";
+                ex.TraineeNotes = res.Data.Notes;
+                exerciseNotes.Remove(ex.TrainingPlanExerciseId);
+                ShowToast("Missed workout reason saved successfully!");
+            }
+            else
+            {
+                ShowToast(res.Message ?? "Failed to save missed workout reason.", isError: true);
+            }
         }
-        else
+        catch (Exception exception)
         {
-            ShowToast(res.Message ?? "Failed to save missed workout reason.");
+            ShowToast($"Error: {exception.Message}", isError: true);
         }
-
-        togglingExerciseId = null;
+        finally
+        {
+            togglingExerciseId = null;
+        }
     }
 
     private void HandleCoachReportSubmitted(Guid coachId)
@@ -864,12 +865,15 @@
         ShowToast("Coach report submitted successfully. Our team will review it.");
     }
 
-    private void ShowToast(string message)
+    private void ShowToast(string message, bool isError = false)
     {
         toastMessage = message;
+        toastIsError = isError;
+        var version = ++_toastVersion;
         StateHasChanged();
         _ = Task.Delay(3500).ContinueWith(_ =>
         {
+            if (version != _toastVersion) return;
             toastMessage = null;
             InvokeAsync(StateHasChanged);
         });
@@ -902,6 +906,7 @@
     private TraineeWorkoutExerciseDto? submittingExercise;
     private string? proofMediaUrl;
     private string? proofNotes;
+    private string? proofErrorMessage;
     private bool isUploadingProof = false;
     private bool isSubmittingProof = false;
 
@@ -911,16 +916,20 @@
         proofMediaUrl = ex.MediaUrl;
         var inlineNote = GetExerciseNote(ex.TrainingPlanExerciseId);
         proofNotes = string.IsNullOrWhiteSpace(inlineNote) ? ex.TraineeNotes : inlineNote;
+        proofErrorMessage = null;
         showProofModal = true;
     }
 
-    private void CloseSubmitProofModal()
+    private void CloseSubmitProofModal() => ResetSubmitProofModal(false);
+
+    private void ResetSubmitProofModal(bool force)
     {
-        if (isSubmittingProof || isUploadingProof) return;
+        if (!force && (isSubmittingProof || isUploadingProof)) return;
         showProofModal = false;
         submittingExercise = null;
         proofMediaUrl = null;
         proofNotes = null;
+        proofErrorMessage = null;
     }
 
     private async Task HandleProofFileUpload(Microsoft.AspNetCore.Components.Forms.InputFileChangeEventArgs e)
@@ -928,6 +937,7 @@
         var file = e.File;
         if (file == null) return;
 
+        proofErrorMessage = null;
         isUploadingProof = true;
         try
         {
@@ -939,12 +949,14 @@
             }
             else
             {
-                ShowToast(res.Message ?? "Failed to upload file.");
+                proofErrorMessage = res.Message ?? "Failed to upload file.";
+                ShowToast(proofErrorMessage, isError: true);
             }
         }
         catch (Exception ex)
         {
-            ShowToast($"Upload error: {ex.Message}");
+            proofErrorMessage = $"Upload error: {ex.Message}";
+            ShowToast(proofErrorMessage, isError: true);
         }
         finally
         {
@@ -956,9 +968,11 @@
     {
         if (submittingExercise == null || isSubmittingProof) return;
 
+        proofErrorMessage = null;
         if (string.IsNullOrWhiteSpace(proofMediaUrl) && string.IsNullOrWhiteSpace(proofNotes))
         {
-            ShowToast("Please attach proof photo/video or add workout notes.");
+            proofErrorMessage = "Please attach proof photo/video or add workout notes.";
+            ShowToast(proofErrorMessage, isError: true);
             return;
         }
 
@@ -983,17 +997,19 @@
                 submittingExercise.WorkoutCompletionLogId = res.Data.WorkoutCompletionLogId;
                 exerciseNotes.Remove(submittingExercise.TrainingPlanExerciseId);
 
-                CloseSubmitProofModal();
+                ResetSubmitProofModal(force: true);
                 ShowToast("🎉 Workout completion request submitted! Please wait for coach review.");
             }
             else
             {
-                ShowToast(res.Message ?? "Failed to submit workout completion request.");
+                proofErrorMessage = res.Message ?? "Failed to submit workout completion request.";
+                ShowToast(proofErrorMessage, isError: true);
             }
         }
         catch (Exception ex)
         {
-            ShowToast($"Error: {ex.Message}");
+            proofErrorMessage = $"Error: {ex.Message}";
+            ShowToast(proofErrorMessage, isError: true);
         }
         finally
         {

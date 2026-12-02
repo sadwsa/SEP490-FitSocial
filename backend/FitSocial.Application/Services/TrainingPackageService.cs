@@ -200,190 +200,123 @@ namespace FitSocial.Application.Services
 
             var dtos = (orderDetails ?? new List<OrderDetail>())
                 .Where(od => od.Package != null)
-                .Select(od =>
-                {
-                    var pkg = od.Package!;
-                    var dto = MapToDto(pkg);
-
-                    // Ưu tiên dữ liệu Snapshot lúc mua từ OrderDetail
-                    dto.Title = !string.IsNullOrWhiteSpace(od.PackageTitle) ? od.PackageTitle : dto.Title;
-                    dto.Price = od.PackagePrice ?? dto.Price;
-                    dto.DurationDays = od.PackageDurationDays ?? dto.DurationDays;
-                    dto.CoachName = !string.IsNullOrWhiteSpace(od.CoachName) ? od.CoachName : dto.CoachName;
-                    dto.PackageType = od.PackageType ?? pkg.PackageType ?? "BOTH";
-
-                    dto.OrderDetailsId = od.OrderDetailsId;
-                    dto.OrderId = od.OrderId;
-                    dto.OrderCreatedAt = od.Order?.CreatedAt ?? od.CreatedAt;
-                    dto.OrderStatus = od.Order?.OrderStatus;
-
-                    var latestRefund = od.Order?.RefundRequests?
-                        .OrderByDescending(r => r.RequestedAt ?? r.CreatedAt)
-                        .FirstOrDefault();
-                    if (latestRefund != null)
-                    {
-                        dto.RefundStatus = latestRefund.Status;
-                        if (string.Equals(latestRefund.Status, "REJECTED", StringComparison.OrdinalIgnoreCase)
-                            && !string.IsNullOrWhiteSpace(latestRefund.StaffNote)
-                            && !latestRefund.StaffNote.TrimStart().StartsWith("[Policy:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            dto.RefundStaffNote = latestRefund.StaffNote.Trim();
-                        }
-                    }
-                    else if (string.Equals(od.Order?.OrderStatus, "REFUND_PENDING", StringComparison.OrdinalIgnoreCase))
-                    {
-                        dto.RefundStatus = "PENDING";
-                    }
-                    else if (string.Equals(od.Order?.OrderStatus, "REFUNDED", StringComparison.OrdinalIgnoreCase))
-                    {
-                        dto.RefundStatus = "APPROVED";
-                    }
-
-                    var plan = od.TrainingPlans?.OrderByDescending(p => p.CreatedAt).FirstOrDefault();
-                    if (plan != null)
-                    {
-                        dto.TrainingPlanId = plan.TrainingPlanId;
-                        dto.PlanStatus = plan.Status;
-                    }
-
-                    var mealPlan = od.MealPlans?.OrderByDescending(p => p.CreatedAt).FirstOrDefault();
-                    if (mealPlan != null)
-                    {
-                        dto.MealPlanId = mealPlan.MealPlanId;
-                        dto.MealPlanStatus = mealPlan.Status;
-                    }
-
-                    // 1. Tính Ngày hết hạn (ExpiresAt / RemainingDays) và Trạng thái hiệu lực (EnrollmentStatus)
-                    var durationDays = dto.DurationDays ?? 30;
-                    if (dto.OrderCreatedAt.HasValue && durationDays > 0)
-                    {
-                        var purchaseUtc = DateTime.SpecifyKind(dto.OrderCreatedAt.Value, DateTimeKind.Utc);
-                        dto.ExpiresAt = purchaseUtc.AddDays(durationDays);
-                    }
-
-                    var isRefundApproved = string.Equals(dto.RefundStatus, "APPROVED", StringComparison.OrdinalIgnoreCase)
-                                        || string.Equals(dto.OrderStatus, "REFUNDED", StringComparison.OrdinalIgnoreCase);
-                    var isRefundPending = string.Equals(dto.RefundStatus, "PENDING", StringComparison.OrdinalIgnoreCase)
-                                       || string.Equals(dto.OrderStatus, "REFUND_PENDING", StringComparison.OrdinalIgnoreCase);
-
-                    var normalizedPkgType = (dto.PackageType ?? "BOTH").Trim().ToUpperInvariant();
-                    var planCompleted = string.Equals(dto.PlanStatus?.Trim(), "COMPLETED", StringComparison.OrdinalIgnoreCase);
-                    var mealCompleted = string.Equals(dto.MealPlanStatus?.Trim(), "COMPLETED", StringComparison.OrdinalIgnoreCase);
-                    var isProgramCompleted = (normalizedPkgType == "WORKOUT" && planCompleted)
-                                          || (normalizedPkgType == "MEAL" && mealCompleted)
-                                          || (normalizedPkgType == "BOTH" && planCompleted && (!dto.MealPlanId.HasValue || mealCompleted));
-
-                    if (isRefundApproved)
-                    {
-                        dto.EnrollmentStatus = "REFUNDED";
-                        dto.RemainingDays = 0;
-                    }
-                    else if (isRefundPending)
-                    {
-                        dto.EnrollmentStatus = "REFUND_PENDING";
-                        dto.RemainingDays = dto.ExpiresAt.HasValue
-                            ? Math.Max(0, (int)Math.Ceiling((dto.ExpiresAt.Value - nowUtc).TotalDays))
-                            : 0;
-                    }
-                    else if (isProgramCompleted)
-                    {
-                        dto.EnrollmentStatus = "COMPLETED";
-                        dto.RemainingDays = dto.ExpiresAt.HasValue
-                            ? Math.Max(0, (int)Math.Ceiling((dto.ExpiresAt.Value - nowUtc).TotalDays))
-                            : 0;
-                    }
-                    else if (dto.ExpiresAt.HasValue && nowUtc >= dto.ExpiresAt.Value)
-                    {
-                        dto.EnrollmentStatus = "EXPIRED";
-                        dto.RemainingDays = 0;
-                    }
-                    else
-                    {
-                        dto.EnrollmentStatus = "ACTIVE";
-                        dto.RemainingDays = dto.ExpiresAt.HasValue
-                            ? Math.Max(0, (int)Math.Ceiling((dto.ExpiresAt.Value - nowUtc).TotalDays))
-                            : null;
-                    }
-
-                    // Review của học viên cho đơn hàng này (hỗ trợ cả fallback review cũ chưa gán OrderId)
-                    var userReview = pkg.Reviews?.FirstOrDefault(r => r.TraineeId == currentUserId && r.OrderId == od.OrderId)
-                                  ?? pkg.Reviews?.FirstOrDefault(r => r.TraineeId == currentUserId && r.OrderId == null);
-                    if (userReview != null)
-                    {
-                        dto.HasReviewed = true;
-                        dto.IsReviewEdited = userReview.IsEdited ?? false;
-                        dto.UserRating = userReview.Rating;
-                        dto.UserComment = userReview.Comment;
-                        dto.UserReviewImageUrls = userReview.ReviewMedia?
-                            .OrderBy(m => m.SortOrder)
-                            .Select(m => m.MediaUrl)
-                            .ToList() ?? new List<string>();
-                    }
-                    else
-                    {
-                        dto.HasReviewed = false;
-                        dto.IsReviewEdited = false;
-                        dto.UserReviewImageUrls = new List<string>();
-                    }
-
-                    // 5. Kiểm tra điều kiện Đánh giá (CanReview & CannotReviewReason) theo tiến độ/trạng thái đơn hàng
-                    bool workoutReady = dto.TrainingPlanId.HasValue
-                                     && !string.IsNullOrWhiteSpace(dto.PlanStatus)
-                                     && !string.Equals(dto.PlanStatus, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
-                                     && !string.Equals(dto.PlanStatus, "DRAFT", StringComparison.OrdinalIgnoreCase);
-                    bool mealReady = dto.MealPlanId.HasValue
-                                  && !string.IsNullOrWhiteSpace(dto.MealPlanStatus)
-                                  && !string.Equals(dto.MealPlanStatus, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
-                                  && !string.Equals(dto.MealPlanStatus, "DRAFT", StringComparison.OrdinalIgnoreCase);
-
-                    if (isRefundApproved)
-                    {
-                        dto.CanReview = false;
-                        dto.CannotReviewReason = "This order has been refunded and cannot be reviewed.";
-                    }
-                    else if (isRefundPending)
-                    {
-                        dto.CanReview = false;
-                        dto.CannotReviewReason = "Cannot submit or edit a review while a refund request is pending.";
-                    }
-                    else if (dto.HasReviewed && dto.IsReviewEdited)
-                    {
-                        dto.CanReview = false;
-                        dto.CannotReviewReason = "Review edited once (Maximum 1 edit reached).";
-                    }
-                    else if (!dto.HasReviewed)
-                    {
-                        if (normalizedPkgType == "WORKOUT" && !workoutReady)
-                        {
-                            dto.CanReview = false;
-                            dto.CannotReviewReason = "You can review this package once your workout plan is active.";
-                        }
-                        else if (normalizedPkgType == "MEAL" && !mealReady)
-                        {
-                            dto.CanReview = false;
-                            dto.CannotReviewReason = "You can review this package once your meal plan is active.";
-                        }
-                        else if (normalizedPkgType != "WORKOUT" && normalizedPkgType != "MEAL" && !workoutReady && !mealReady)
-                        {
-                            dto.CanReview = false;
-                            dto.CannotReviewReason = "You can review this package once your workout or meal plan is active.";
-                        }
-                        else
-                        {
-                            dto.CanReview = true;
-                            dto.CannotReviewReason = null;
-                        }
-                    }
-                    else
-                    {
-                        dto.CanReview = true;
-                        dto.CannotReviewReason = null;
-                    }
-
-                    return dto;
-                }).ToList();
+                .Select(od => MapPurchasedOrderDetailToDto(od, currentUserId, nowUtc))
+                .ToList();
 
             return PagedResultDto<TrainingPackageResponseDto>.Create(dtos, totalCount, pageNumber, pageSize);
+        }
+
+        private static TrainingPackageResponseDto MapPurchasedOrderDetailToDto(OrderDetail od, Guid currentUserId, DateTime nowUtc)
+        {
+            var pkg = od.Package!;
+            var dto = MapToDto(pkg);
+
+            // Ưu tiên dữ liệu Snapshot lúc mua từ OrderDetail
+            dto.Title = !string.IsNullOrWhiteSpace(od.PackageTitle) ? od.PackageTitle : dto.Title;
+            dto.Price = od.PackagePrice ?? dto.Price;
+            dto.DurationDays = od.PackageDurationDays ?? dto.DurationDays;
+            dto.CoachName = !string.IsNullOrWhiteSpace(od.CoachName) ? od.CoachName : dto.CoachName;
+            dto.PackageType = od.PackageType ?? pkg.PackageType ?? "BOTH";
+
+            dto.OrderDetailsId = od.OrderDetailsId;
+            dto.OrderId = od.OrderId;
+            dto.OrderCreatedAt = od.Order?.CreatedAt ?? od.CreatedAt;
+            dto.OrderStatus = od.Order?.OrderStatus;
+
+            var state = PurchasedPackageEnrollmentPolicy.Resolve(od, nowUtc);
+            dto.RefundStatus = state.RefundStatus;
+            dto.RefundStaffNote = state.RefundStaffNote;
+            dto.TrainingPlanId = state.TrainingPlanId;
+            dto.PlanStatus = state.PlanStatus;
+            dto.MealPlanId = state.MealPlanId;
+            dto.MealPlanStatus = state.MealPlanStatus;
+            dto.ExpiresAt = state.ExpiresAt;
+            dto.EnrollmentStatus = state.EnrollmentStatus;
+            dto.RemainingDays = state.RemainingDays;
+
+            // Review của học viên cho đơn hàng này (hỗ trợ cả fallback review cũ chưa gán OrderId)
+            var userReview = pkg.Reviews?.FirstOrDefault(r => r.TraineeId == currentUserId && r.OrderId == od.OrderId)
+                          ?? pkg.Reviews?.FirstOrDefault(r => r.TraineeId == currentUserId && r.OrderId == null);
+            if (userReview != null)
+            {
+                dto.HasReviewed = true;
+                dto.UserReviewId = userReview.ReviewId;
+                dto.IsReviewEdited = userReview.IsEdited ?? false;
+                dto.UserRating = userReview.Rating;
+                dto.UserComment = userReview.Comment;
+                dto.UserReviewImageUrls = userReview.ReviewMedia?
+                    .OrderBy(m => m.SortOrder)
+                    .Select(m => m.MediaUrl)
+                    .ToList() ?? new List<string>();
+            }
+            else
+            {
+                dto.HasReviewed = false;
+                dto.UserReviewId = null;
+                dto.IsReviewEdited = false;
+                dto.UserReviewImageUrls = new List<string>();
+            }
+
+            ApplyReviewEligibility(dto, state.IsRefundApproved, state.IsRefundPending);
+            return dto;
+        }
+
+        private static bool IsPlanStatusActive(string? status) =>
+            !string.IsNullOrWhiteSpace(status)
+            && !string.Equals(status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(status, "DRAFT", StringComparison.OrdinalIgnoreCase);
+
+        private static void ApplyReviewEligibility(TrainingPackageResponseDto dto, bool isRefundApproved, bool isRefundPending)
+        {
+            if (isRefundApproved)
+            {
+                dto.CanReview = false;
+                dto.CannotReviewReason = "This order has been refunded and cannot be reviewed.";
+                return;
+            }
+            if (isRefundPending)
+            {
+                dto.CanReview = false;
+                dto.CannotReviewReason = "Cannot submit or edit a review while a refund request is pending.";
+                return;
+            }
+            if (dto.HasReviewed && dto.IsReviewEdited)
+            {
+                dto.CanReview = false;
+                dto.CannotReviewReason = "Review edited once (Maximum 1 edit reached).";
+                return;
+            }
+            if (dto.HasReviewed)
+            {
+                dto.CanReview = true;
+                dto.CannotReviewReason = null;
+                return;
+            }
+
+            bool workoutReady = dto.TrainingPlanId.HasValue && IsPlanStatusActive(dto.PlanStatus);
+            bool mealReady = dto.MealPlanId.HasValue && IsPlanStatusActive(dto.MealPlanStatus);
+            var normalizedPkgType = (dto.PackageType ?? "BOTH").Trim().ToUpperInvariant();
+
+            if (normalizedPkgType == "WORKOUT" && !workoutReady)
+            {
+                dto.CanReview = false;
+                dto.CannotReviewReason = "You can review this package once your workout plan is active.";
+            }
+            else if (normalizedPkgType == "MEAL" && !mealReady)
+            {
+                dto.CanReview = false;
+                dto.CannotReviewReason = "You can review this package once your meal plan is active.";
+            }
+            else if (normalizedPkgType != "WORKOUT" && normalizedPkgType != "MEAL" && !workoutReady && !mealReady)
+            {
+                dto.CanReview = false;
+                dto.CannotReviewReason = "You can review this package once your workout or meal plan is active.";
+            }
+            else
+            {
+                dto.CanReview = true;
+                dto.CannotReviewReason = null;
+            }
         }
 
         public async Task<ApiResponseDto<PackageReviewSummaryDto>> GetPackageReviewsAsync(Guid packageId, CancellationToken cancellationToken = default)
@@ -432,10 +365,16 @@ namespace FitSocial.Application.Services
         }
         public async Task<ApiResponseDto<bool>> SubmitPackageReviewAsync(Guid packageId, Guid traineeId, CreatePackageReviewDto dto, CancellationToken cancellationToken = default)
         {
+            if (dto == null)
+                throw new ValidationException("Invalid review payload.");
+            if (dto.Rating < 1 || dto.Rating > 5)
+                throw new ValidationException("Rating must be between 1 and 5.");
+            if (dto.Comment != null && dto.Comment.Length > 1000)
+                throw new ValidationException("Comment cannot exceed 1000 characters.");
+
             var package = await _repository.GetByIdAsync(packageId, cancellationToken);
             if (package == null) throw new NotFoundException("Training package not found.");
 
-            
             var coachProfile = package.Coach;
             if (coachProfile == null || coachProfile.ApprovalStatus?.Trim().ToUpperInvariant() != Domain.Constants.CoachConstants.ApprovalStatusApproved
                 || (coachProfile.Status != null && coachProfile.Status.Trim().ToUpperInvariant() != Domain.Constants.CoachConstants.StatusActive))
@@ -444,16 +383,6 @@ namespace FitSocial.Application.Services
             }
 
          
-            // Validate OrderId
-            if (dto.OrderId == Guid.Empty)
-            {
-                // Fallback: nếu đang sửa review cũ (chưa có OrderId), lấy OrderId từ review hiện có
-                var existingByPackage = await _reviewRepository.GetReviewByPackageAndTraineeAsync(packageId, traineeId, cancellationToken);
-                if (existingByPackage?.OrderId != null)
-                {
-                    dto.OrderId = existingByPackage.OrderId.Value;
-                }
-            }
             if (dto.OrderId == Guid.Empty)
                 throw new ValidationException("OrderId is required to submit a review.");
 
@@ -487,48 +416,49 @@ namespace FitSocial.Application.Services
                     !string.Equals(mp.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(mp.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)) ?? false;
 
-                if (!hasActiveWorkout && !hasActiveMeal)
+                var normalizedPkgType = string.IsNullOrWhiteSpace(package.PackageType) ? "BOTH" : package.PackageType.Trim().ToUpperInvariant();
+                var isPlanEligible = normalizedPkgType switch
+                {
+                    "WORKOUT" => hasActiveWorkout,
+                    "MEAL" => hasActiveMeal,
+                    _ => hasActiveWorkout || hasActiveMeal
+                };
+
+                if (!isPlanEligible)
                 {
                     throw new ValidationException("You can only review a package after its training or meal plan has been activated.");
                 }
             }
-           
-            // Validate images count (max 5 images)
-            if (dto.ImageUrls != null && dto.ImageUrls.Count > 5)
-                throw new ValidationException("Maximum 5 images allowed per review.");
+
+            // Validate images count (max 5 images) and URL safety (block javascript:/data: schemes)
+            if (dto.ImageUrls != null)
+            {
+                if (dto.ImageUrls.Count > 5)
+                    throw new ValidationException("Maximum 5 images allowed per review.");
+                if (dto.ImageUrls.Any(u => string.IsNullOrWhiteSpace(u) || !IsSafeMediaUrl(u)))
+                    throw new ValidationException("Invalid review image URL.");
+            }
 
             var existingReview = await _reviewRepository.GetReviewByOrderIdAndTraineeAsync(dto.OrderId, traineeId, cancellationToken);
-            var isNewReview = existingReview == null;
-
             if (existingReview != null)
             {
-                if (existingReview.IsEdited == true)
-                {
-                    throw new ValidationException("This review has been edited once and cannot be edited further.");
-                }
-                existingReview.Rating = dto.Rating;
-                existingReview.Comment = dto.Comment;
-                existingReview.UpdatedAt = DateTime.UtcNow;
-                existingReview.IsEdited = true;
-                _reviewRepository.Update(existingReview);
+                throw new ValidationException("You have already reviewed this order. Please edit your existing review instead.");
             }
-            else
+
+            var review = new Review
             {
-                var review = new Review
-                {
-                    ReviewId = Guid.NewGuid(),
-                    PackageId = packageId,
-                    OrderId = dto.OrderId,
-                    CoachId = package.CoachId,
-                    TraineeId = traineeId,
-                    Rating = dto.Rating,
-                    Comment = dto.Comment,
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = null,
-                    IsEdited = false
-                };
-                await _reviewRepository.AddAsync(review);
-            }
+                ReviewId = Guid.NewGuid(),
+                PackageId = packageId,
+                OrderId = dto.OrderId,
+                CoachId = package.CoachId,
+                TraineeId = traineeId,
+                Rating = dto.Rating,
+                Comment = dto.Comment,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = null,
+                IsEdited = false
+            };
+            await _reviewRepository.AddAsync(review);
 
             try
             {
@@ -536,29 +466,33 @@ namespace FitSocial.Application.Services
             }
             catch (Microsoft.EntityFrameworkCore.DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
             {
-                var concurrentReview = await _reviewRepository.GetReviewByOrderIdAndTraineeAsync(dto.OrderId, traineeId, cancellationToken);
-                if (concurrentReview == null)
-                    throw;
-                if (concurrentReview.IsEdited == true)
-                    throw new ValidationException("This review has been edited once and cannot be edited further.");
-                concurrentReview.Rating = dto.Rating;
-                concurrentReview.Comment = dto.Comment;
-                concurrentReview.UpdatedAt = DateTime.UtcNow;
-                concurrentReview.IsEdited = true;
-                _reviewRepository.Update(concurrentReview);
-                await _unitOfWork.SaveChangesAsync(cancellationToken);
+                throw new ValidationException("You have already reviewed this order. Please edit your existing review instead.");
             }
             catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
             {
-                var concurrentReview = await _reviewRepository.GetReviewByOrderIdAndTraineeAsync(dto.OrderId, traineeId, cancellationToken);
-                if (concurrentReview == null)
-                    throw;
-                if (concurrentReview.IsEdited == true)
-                    throw new ValidationException("This review has been edited once and cannot be edited further.");
                 throw new ValidationException("Review was modified by another request. Please reload and try again.");
             }
 
-            // Send notification + email to coach
+            // Save ReviewMedia immediately after Review persistence (before best-effort SMTP/Notification)
+            if (dto.ImageUrls != null && dto.ImageUrls.Count > 0 && _reviewMediaRepository != null)
+            {
+                for (int i = 0; i < dto.ImageUrls.Count; i++)
+                {
+                    await _reviewMediaRepository.AddAsync(new ReviewMedia
+                    {
+                        ReviewMediaId = Guid.NewGuid(),
+                        ReviewId = review.ReviewId,
+                        MediaUrl = dto.ImageUrls[i].Trim(),
+                        MediaType = "image",
+                        SortOrder = i,
+                        CreatedAt = DateTime.UtcNow
+                    }, cancellationToken);
+                }
+
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
+
+            // Send notification + email to coach (best-effort)
             try
             {
                 var coachUser = await _userRepository.GetByIdAsync(package.CoachId, cancellationToken);
@@ -567,34 +501,36 @@ namespace FitSocial.Application.Services
                 {
                     var traineeName = traineeUser?.FullName ?? "A customer";
                     var packageTitle = package.Title ?? "this package";
-                    var actionText = isNewReview ? "left a new" : "updated their";
 
-                    // Create in-app notification for coach
                     var notification = new Notification
                     {
                         Id = Guid.NewGuid(),
                         UserId = package.CoachId,
                         ActorId = traineeId,
                         ReferenceId = dto.OrderId,
-                        Type = isNewReview ? "NEW_REVIEW" : "REVIEW_UPDATED",
-                        Description = $"{traineeName} {actionText} {dto.Rating}-star review on your package \"{packageTitle}\".",
+                        Type = "NEW_REVIEW",
+                        Description = $"{traineeName} left a new {dto.Rating}-star review on your package \"{packageTitle}\".",
                         IsRead = false,
                         CreatedAt = DateTime.UtcNow
                     };
                     await _notificationRepository.AddAsync(notification, cancellationToken);
                     await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-                    // Send email notification
                     if (!string.IsNullOrWhiteSpace(coachUser.Email))
                     {
+                        var safeCoachName = System.Net.WebUtility.HtmlEncode(coachUser.FullName ?? "Coach");
+                        var safeTraineeName = System.Net.WebUtility.HtmlEncode(traineeName);
+                        var safePackageTitle = System.Net.WebUtility.HtmlEncode(packageTitle);
+                        var safeComment = System.Net.WebUtility.HtmlEncode(dto.Comment ?? "");
+
                         await _emailService.SendEmailAsync(
                             coachUser.Email,
-                            "[FitConnect] " + (isNewReview ? "New review" : "Review updated") + " on your training package",
+                            "[FitConnect] New review on your training package",
                             "<div style=\"font-family: Arial, sans-serif;\">" +
-                            "<h2>" + (isNewReview ? "New review received" : "Review updated") + "</h2>" +
-                            "<p>Hi " + (coachUser.FullName ?? "Coach") + ",</p>" +
-                            "<p>" + traineeName + " " + actionText + " " + dto.Rating + "-star review on your package <strong>" + packageTitle + "</strong>:</p>" +
-                            "<blockquote style=\"border-left: 4px solid #FF5500; padding-left: 12px; color: #555;\">" + (dto.Comment ?? "") + "</blockquote>" +
+                            "<h2>New review received</h2>" +
+                            "<p>Hi " + safeCoachName + ",</p>" +
+                            "<p>" + safeTraineeName + " left a new " + dto.Rating + "-star review on your package <strong>" + safePackageTitle + "</strong>:</p>" +
+                            "<blockquote style=\"border-left: 4px solid #FF5500; padding-left: 12px; color: #555;\">" + safeComment + "</blockquote>" +
                             "<p>Log in to FitConnect to view and reply.</p>" +
                             "</div>");
                     }
@@ -605,39 +541,139 @@ namespace FitSocial.Application.Services
                 // Don't fail the whole review if notification/email fails
             }
 
-            // Save ReviewMedia from uploaded image URLs (frontend uploads images first)
+            return ApiResponseDto<bool>.Ok(true, "Review submitted successfully.");
+        }
+
+        public async Task<ApiResponseDto<bool>> UpdatePackageReviewAsync(Guid packageId, Guid reviewId, Guid traineeId, UpdatePackageReviewDto dto, CancellationToken cancellationToken = default)
+        {
+            if (dto == null)
+                throw new ValidationException("Invalid review payload.");
+            if (dto.Rating < 1 || dto.Rating > 5)
+                throw new ValidationException("Rating must be between 1 and 5.");
+            if (dto.Comment != null && dto.Comment.Length > 1000)
+                throw new ValidationException("Comment cannot exceed 1000 characters.");
+
             if (dto.ImageUrls != null)
             {
-                // Get the review that was just created/updated
-                var review = await _reviewRepository.GetReviewByOrderIdAndTraineeAsync(dto.OrderId, traineeId, cancellationToken);
-                if (review != null)
+                if (dto.ImageUrls.Count > 5)
+                    throw new ValidationException("Maximum 5 images allowed per review.");
+                if (dto.ImageUrls.Any(u => string.IsNullOrWhiteSpace(u) || !IsSafeMediaUrl(u)))
+                    throw new ValidationException("Invalid review image URL.");
+            }
+
+            var review = await _reviewRepository.GetByIdAsync(reviewId, cancellationToken);
+            if (review == null || (review.PackageId.HasValue && review.PackageId.Value != packageId))
+                throw new NotFoundException("Review not found.");
+
+            if (review.TraineeId != traineeId)
+                throw new UnauthorizedAccessException("You can only edit your own review.");
+
+            if (review.IsEdited == true)
+                throw new ValidationException("This review has been edited once and cannot be edited further.");
+
+            if (review.OrderId.HasValue)
+            {
+                var order = await _orderRepository.GetOrderByIdWithDetailsAsync(review.OrderId.Value, cancellationToken);
+                if (order?.RefundRequests != null && order.RefundRequests.Any(r =>
+                    string.Equals(r.Status, "PENDING", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(r.Status, "APPROVED", StringComparison.OrdinalIgnoreCase)))
                 {
-                    // Delete existing media for this review (if editing)
-                    var existingMedia = await _reviewMediaRepository.GetMediaByReviewIdAsync(review.ReviewId, cancellationToken);
+                    throw new ValidationException("Cannot submit or edit a review while a refund request is pending or approved.");
+                }
+            }
+
+            review.Rating = dto.Rating;
+            review.Comment = dto.Comment;
+            review.UpdatedAt = DateTime.UtcNow;
+            review.IsEdited = true;
+
+            _reviewRepository.Update(review);
+            try
+            {
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
+            catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+            {
+                throw new ValidationException("Review was modified by another request. Please reload and try again.");
+            }
+
+            if (dto.ImageUrls != null && _reviewMediaRepository != null)
+            {
+                var existingMedia = await _reviewMediaRepository.GetMediaByReviewIdAsync(review.ReviewId, cancellationToken);
+                if (existingMedia != null)
+                {
                     foreach (var media in existingMedia)
                     {
                         _reviewMediaRepository.Remove(media);
                     }
-
-                    // Save image URLs as ReviewMedia
-                    for (int i = 0; i < dto.ImageUrls.Count; i++)
-                    {
-                        await _reviewMediaRepository.AddAsync(new ReviewMedia
-                        {
-                            ReviewMediaId = Guid.NewGuid(),
-                            ReviewId = review.ReviewId,
-                            MediaUrl = dto.ImageUrls[i],
-                            MediaType = "image",
-                            SortOrder = i,
-                            CreatedAt = DateTime.UtcNow
-                        });
-                    }
-
-                    await _unitOfWork.SaveChangesAsync(cancellationToken);
                 }
+
+                for (int i = 0; i < dto.ImageUrls.Count; i++)
+                {
+                    await _reviewMediaRepository.AddAsync(new ReviewMedia
+                    {
+                        ReviewMediaId = Guid.NewGuid(),
+                        ReviewId = review.ReviewId,
+                        MediaUrl = dto.ImageUrls[i].Trim(),
+                        MediaType = "image",
+                        SortOrder = i,
+                        CreatedAt = DateTime.UtcNow
+                    }, cancellationToken);
+                }
+
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
             }
 
-            return ApiResponseDto<bool>.Ok(true, "Review submitted successfully.");
+            try
+            {
+                var coachUser = await _userRepository.GetByIdAsync(review.CoachId, cancellationToken);
+                var traineeUser = await _userRepository.GetByIdAsync(traineeId, cancellationToken);
+                var package = await _repository.GetByIdAsync(packageId, cancellationToken);
+                if (coachUser != null)
+                {
+                    var traineeName = traineeUser?.FullName ?? "A customer";
+                    var packageTitle = package?.Title ?? "this package";
+
+                    var notification = new Notification
+                    {
+                        Id = Guid.NewGuid(),
+                        UserId = review.CoachId,
+                        ActorId = traineeId,
+                        ReferenceId = review.OrderId,
+                        Type = "REVIEW_UPDATED",
+                        Description = $"{traineeName} updated their {dto.Rating}-star review on your package \"{packageTitle}\".",
+                        IsRead = false,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    await _notificationRepository.AddAsync(notification, cancellationToken);
+                    await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+                    if (!string.IsNullOrWhiteSpace(coachUser.Email))
+                    {
+                        var safeCoachName = System.Net.WebUtility.HtmlEncode(coachUser.FullName ?? "Coach");
+                        var safeTraineeName = System.Net.WebUtility.HtmlEncode(traineeName);
+                        var safePackageTitle = System.Net.WebUtility.HtmlEncode(packageTitle);
+                        var safeComment = System.Net.WebUtility.HtmlEncode(dto.Comment ?? "");
+
+                        await _emailService.SendEmailAsync(
+                            coachUser.Email,
+                            "[FitConnect] Review updated on your training package",
+                            "<div style=\"font-family: Arial, sans-serif;\">" +
+                            "<h2>Review updated</h2>" +
+                            "<p>Hi " + safeCoachName + ",</p>" +
+                            "<p>" + safeTraineeName + " updated their " + dto.Rating + "-star review on your package <strong>" + safePackageTitle + "</strong>:</p>" +
+                            "<blockquote style=\"border-left: 4px solid #FF5500; padding-left: 12px; color: #555;\">" + safeComment + "</blockquote>" +
+                            "<p>Log in to FitConnect to view and reply.</p>" +
+                            "</div>");
+                    }
+                }
+            }
+            catch
+            {
+                // Don't fail the whole review update if notification/email fails
+            }
+
+            return ApiResponseDto<bool>.Ok(true, "Review updated successfully.");
         }
     private static TrainingPackageResponseDto MapToDto(TrainingPackage entity)
     {
@@ -674,6 +710,15 @@ namespace FitSocial.Application.Services
         };
     }
 
+        private static bool IsSafeMediaUrl(string url)
+        {
+            var trimmed = url.Trim();
+            if (!trimmed.Contains(':'))
+                return true;
+            return trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsUniqueConstraintViolation(Microsoft.EntityFrameworkCore.DbUpdateException ex)
         {
             // PostgreSQL unique violation SQLSTATE 23505
@@ -693,10 +738,15 @@ namespace FitSocial.Application.Services
                 throw new UnauthorizedAccessException("Only the coach who owns this package can reply to its reviews.");
             }
 
-            // Validate reply content not empty
-            if (string.IsNullOrWhiteSpace(dto.Reply))
+            // Validate reply content not empty and max length
+            if (dto == null || string.IsNullOrWhiteSpace(dto.Reply))
             {
                 throw new ValidationException("Reply content cannot be empty.");
+            }
+            var trimmedReply = dto.Reply.Trim();
+            if (trimmedReply.Length > 1000)
+            {
+                throw new ValidationException("Reply cannot exceed 1000 characters.");
             }
 
             var review = await _reviewRepository.GetByIdAsync(reviewId, cancellationToken);
@@ -711,7 +761,7 @@ namespace FitSocial.Application.Services
                 throw new ValidationException("This review already has a reply. You cannot reply again.");
             }
 
-            review.Reply = dto.Reply.Trim();
+            review.Reply = trimmedReply;
             review.UpdatedAt = DateTime.UtcNow;
             _reviewRepository.Update(review);
             try
@@ -729,6 +779,9 @@ namespace FitSocial.Application.Services
                 var trainee = await _userRepository.GetByIdAsync(review.TraineeId, cancellationToken);
                 if (trainee != null)
                 {
+                    var coachName = package.Coach?.Coach?.FullName ?? "Your coach";
+                    var packageTitle = package.Title ?? "this package";
+
                     // Create in-app notification
                     var notification = new Notification
                     {
@@ -737,7 +790,7 @@ namespace FitSocial.Application.Services
                         ActorId = coachId,
                         ReferenceId = review.ReviewId,
                         Type = "REVIEW_REPLY",
-                        Description = $"Coach {coachId} replied to your review on package \"{package.Title}\".",
+                        Description = $"{coachName} replied to your review on package \"{packageTitle}\".",
                         IsRead = false,
                         CreatedAt = DateTime.UtcNow
                     };
@@ -747,18 +800,18 @@ namespace FitSocial.Application.Services
                     // Send email notification
                     if (!string.IsNullOrWhiteSpace(trainee.Email))
                     {
-                        var traineeName = trainee.FullName ?? "Customer";
-                        var packageTitle = package.Title ?? "this package";
-                        var replyText = review.Reply ?? "";
+                        var safeTraineeName = System.Net.WebUtility.HtmlEncode(trainee.FullName ?? "Customer");
+                        var safePackageTitle = System.Net.WebUtility.HtmlEncode(packageTitle);
+                        var safeReplyText = System.Net.WebUtility.HtmlEncode(review.Reply ?? "");
 
                         await _emailService.SendEmailAsync(
                             trainee.Email,
                             "[FitConnect] Coach replied to your review",
                             "<div style=\"font-family: Arial, sans-serif;\">" +
                             "<h2>New reply from Coach</h2>" +
-                            "<p>Hi " + traineeName + ",</p>" +
-                            "<p>A coach has replied to your review on package <strong>" + packageTitle + "</strong>:</p>" +
-                            "<blockquote style=\"border-left: 4px solid #FF5500; padding-left: 12px; color: #555;\">" + replyText + "</blockquote>" +
+                            "<p>Hi " + safeTraineeName + ",</p>" +
+                            "<p>A coach has replied to your review on package <strong>" + safePackageTitle + "</strong>:</p>" +
+                            "<blockquote style=\"border-left: 4px solid #FF5500; padding-left: 12px; color: #555;\">" + safeReplyText + "</blockquote>" +
                             "<p>Log in to FitConnect to view more details.</p>" +
                             "</div>");
                     }

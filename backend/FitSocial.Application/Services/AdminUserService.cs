@@ -18,17 +18,20 @@ public class AdminUserService : IAdminUserService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IAuditLogService? _auditLogService;
+    private readonly INotificationRealtimeNotifier? _realtimeNotifier;
 
     public AdminUserService(
         IUserRepository userRepository,
         IUnitOfWork unitOfWork,
         IPasswordHasher passwordHasher,
-        IAuditLogService? auditLogService = null)
+        IAuditLogService? auditLogService = null,
+        INotificationRealtimeNotifier? realtimeNotifier = null)
     {
         _userRepository = userRepository;
         _unitOfWork = unitOfWork;
         _passwordHasher = passwordHasher;
         _auditLogService = auditLogService;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<ApiResponseDto<PagedResultDto<AdminUserDto>>> GetUsersAsync(
@@ -171,6 +174,22 @@ public class AdminUserService : IAdminUserService
             }
 
             var actionText = isLocked ? "locked" : "unlocked";
+
+            if (isLocked && _realtimeNotifier != null && (user.IsInternal == true || targetRole == RoleConstants.Staff))
+            {
+                try
+                {
+                    await _realtimeNotifier.SendNotificationAsync(
+                        user.UserId,
+                        "STAFF_ACCOUNT_LOCKED",
+                        "Your account has been locked by an administrator. Your session has been disabled and you will be redirected to the login page in 5 seconds.");
+                }
+                catch
+                {
+                    // Realtime notification non-fatal
+                }
+            }
+
             return ApiResponseDto<bool>.Ok(true, $"User '{user.FullName ?? user.Email}' has been {actionText}.");
         }
         catch (Exception ex)

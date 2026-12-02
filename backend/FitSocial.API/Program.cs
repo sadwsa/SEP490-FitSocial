@@ -129,8 +129,11 @@ builder.Services.AddAuthentication(options =>
             context.HandleResponse();
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             context.Response.ContentType = "application/json";
-            await context.Response.WriteAsJsonAsync(FitSocial.Application.DTOs.Common.ApiResponseDto<object>.Fail(
-                "Your login session has expired or is invalid. Please log in again."));
+            var isAccountLocked = context.HttpContext.Items.TryGetValue("AccountLocked", out var lockedVal) && lockedVal is true;
+            var message = isAccountLocked
+                ? "Your account has been locked by an administrator. Your login session has expired or is invalid. Please log in again."
+                : "Your login session has expired or is invalid. Please log in again.";
+            await context.Response.WriteAsJsonAsync(FitSocial.Application.DTOs.Common.ApiResponseDto<object>.Fail(message));
         },
         OnForbidden = async context =>
         {
@@ -175,6 +178,11 @@ builder.Services.AddAuthentication(options =>
                             isUnpaidCoach = latest == null || latest.Status != "ACTIVE";
                         }
                         catch { isUnpaidCoach = true; }
+                    }
+
+                    if (user != null && user.IsLocked == true && !isUnpaidCoach)
+                    {
+                        context.HttpContext.Items["AccountLocked"] = true;
                     }
 
                     if (user == null || (user.IsLocked == true && !isUnpaidCoach) || user.TokenVersion != tokenVersion)

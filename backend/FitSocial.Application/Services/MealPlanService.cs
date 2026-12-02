@@ -5,16 +5,17 @@ using System.Threading;
 using System.Threading.Tasks;
 using FitSocial.Application.DTOs.MealPlan;
 using FitSocial.Application.Exceptions;
+using FitSocial.Application.Helpers;
 using FitSocial.Application.Interfaces;
 using FitSocial.Domain.Entities;
 using FitSocial.Domain.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace FitSocial.Application.Services;
 
 public class MealPlanService : IMealPlanService
 {
-    private static readonly TimeSpan BusinessTimeZoneOffset = TimeSpan.FromHours(7);
-    public static DateTime GetBusinessToday() => DateTime.UtcNow.Add(BusinessTimeZoneOffset).Date;
+    public static DateTime GetBusinessToday() => PlanScheduleHelper.GetBusinessToday();
 
     private readonly IMealPlanRepository _mealPlanRepository;
     private readonly IUnitOfWork _unitOfWork;
@@ -30,32 +31,8 @@ public class MealPlanService : IMealPlanService
         _notifications = notifications;
     }
 
-    private static readonly HashSet<string> AllowedTraineeOrderStatuses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        FitSocial.Domain.Constants.PaymentConstants.OrderStatusPaid,
-        FitSocial.Domain.Constants.PaymentConstants.OrderStatusActive,
-        FitSocial.Domain.Constants.PaymentConstants.OrderStatusCompleted,
-        FitSocial.Domain.Constants.PaymentConstants.OrderStatusRefundPending
-    };
-
     private static void ValidateOrderStatusForTraineeAccess(Order? order)
-    {
-        if (order == null || string.IsNullOrWhiteSpace(order.OrderStatus))
-        {
-            return;
-        }
-
-        var status = order.OrderStatus.Trim();
-        if (string.Equals(status, FitSocial.Domain.Constants.PaymentConstants.OrderStatusRefunded, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ForbiddenException("This package has been refunded and its meal plan is no longer accessible.");
-        }
-
-        if (!AllowedTraineeOrderStatuses.Contains(status))
-        {
-            throw new ForbiddenException($"Meal plan is not accessible for order with status '{order.OrderStatus}'.");
-        }
-    }
+        => PlanScheduleHelper.ValidateOrderStatusForTraineeAccess(order, "meal plan");
 
     public async Task<TraineeMealPlanDto?> GetTraineeMealPlanAsync(
         Guid traineeId,
@@ -91,22 +68,27 @@ public class MealPlanService : IMealPlanService
             return null;
         }
 
-        if (plan.OrderDetails?.Order != null)
+        var orderBuyerId = plan.OrderDetails?.Order?.BuyerId;
+        if (!orderBuyerId.HasValue || orderBuyerId.Value != traineeId)
         {
-            if (plan.OrderDetails.Order.BuyerId != traineeId)
-            {
-                throw new ForbiddenException("You do not have permission to view this meal plan.");
-            }
-            ValidateOrderStatusForTraineeAccess(plan.OrderDetails.Order);
+            throw new ForbiddenException("You do not have permission to view this meal plan.");
         }
+        ValidateOrderStatusForTraineeAccess(plan.OrderDetails?.Order);
 
         var isDraftOrPending = string.Equals(plan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(plan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase);
-        if (!isDraftOrPending)
+        if (isDraftOrPending)
         {
-            await BackfillIncompleteLogsAsync(plan, traineeId, ct);
+            var draftDto = MapToDto(plan, traineeId);
+            draftDto.Weeks = new List<MealPlanWeekDto>();
+            draftDto.TotalMealsCount = 0;
+            draftDto.CompletedMealsCount = 0;
+            draftDto.MissedMealsCount = 0;
+            draftDto.AdherenceRate = 0;
+            return draftDto;
         }
 
+        await BackfillIncompleteLogsAsync(plan, traineeId, ct);
         return MapToDto(plan, traineeId);
     }
 
@@ -277,7 +259,7 @@ public class MealPlanService : IMealPlanService
                 SortOrder = i.SortOrder
             }).ToList();
 
-        var today = (asOfDate ?? DateTime.Today).Date;
+        var today = (asOfDate ?? GetBusinessToday()).Date;
 
         ValidatePlanConstraints(existingPlan.OrderDetails, effectiveStartDate, effectiveEndDate, itemsToCheck, isUpdate: true, asOfDate: today);
 
@@ -294,60 +276,87 @@ public class MealPlanService : IMealPlanService
             }
         }
 
-        // Rule: Cannot delete or modify meal items scheduled for today or in the past
-        if (dto.Items != null && existingPlan.StartDate.HasValue)
+        // Rule: Cannot delete, modify, or add new meal items scheduled for today or in the past
+        if (dto.Items != null)
         {
-            var baseStart = existingPlan.StartDate.Value;
-            foreach (var existingItem in existingPlan.MealPlanItems)
+            if (existingPlan.StartDate.HasValue)
             {
-                var itemDate = GetSessionDate(baseStart, existingItem.WeekNumber ?? 1, existingItem.DayNumber ?? 1);
-                if (itemDate.Date <= today)
+                var baseStart = existingPlan.StartDate.Value;
+                foreach (var existingItem in existingPlan.MealPlanItems)
                 {
-                    var matchedIncoming = dto.Items.FirstOrDefault(i =>
-                        i.MealPlanItemId.HasValue && i.MealPlanItemId.Value == existingItem.MealPlanItemId);
-
-                    if (matchedIncoming == null)
+                    var itemDate = GetSessionDate(baseStart, existingItem.WeekNumber ?? 1, existingItem.DayNumber ?? 1);
+                    if (itemDate.Date <= today)
                     {
-                        // Fallback matching: If client omitted MealPlanItemId, match unlinked item on the same week, day and meal type
-                        matchedIncoming = dto.Items.FirstOrDefault(i =>
-                            !i.MealPlanItemId.HasValue &&
-                            i.WeekNumber == (existingItem.WeekNumber ?? 1) &&
-                            i.DayNumber == (existingItem.DayNumber ?? 1) &&
-                            string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(i.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal));
+                        var matchedIncoming = dto.Items.FirstOrDefault(i =>
+                            i.MealPlanItemId.HasValue && i.MealPlanItemId.Value == existingItem.MealPlanItemId);
 
                         if (matchedIncoming == null)
                         {
+                            // Fallback matching: If client omitted MealPlanItemId, match unlinked item on the same week, day and meal type
                             matchedIncoming = dto.Items.FirstOrDefault(i =>
                                 !i.MealPlanItemId.HasValue &&
                                 i.WeekNumber == (existingItem.WeekNumber ?? 1) &&
                                 i.DayNumber == (existingItem.DayNumber ?? 1) &&
-                                string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase));
+                                string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(i.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal));
+
+                            if (matchedIncoming == null)
+                            {
+                                matchedIncoming = dto.Items.FirstOrDefault(i =>
+                                    !i.MealPlanItemId.HasValue &&
+                                    i.WeekNumber == (existingItem.WeekNumber ?? 1) &&
+                                    i.DayNumber == (existingItem.DayNumber ?? 1) &&
+                                    string.Equals(i.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase));
+                            }
+
+                            if (matchedIncoming != null)
+                            {
+                                matchedIncoming.MealPlanItemId = existingItem.MealPlanItemId;
+                            }
                         }
 
-                        if (matchedIncoming != null)
+                        if (matchedIncoming == null)
                         {
-                            matchedIncoming.MealPlanItemId = existingItem.MealPlanItemId;
+                            throw new ValidationException(
+                                $"Cannot delete meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
+                        }
+
+                        bool isModified =
+                            !string.Equals(matchedIncoming.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal) ||
+                            !string.Equals(matchedIncoming.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                            matchedIncoming.WeekNumber != (existingItem.WeekNumber ?? 1) ||
+                            matchedIncoming.DayNumber != (existingItem.DayNumber ?? 1) ||
+                            matchedIncoming.Calories != existingItem.Calories;
+
+                        if (isModified)
+                        {
+                            throw new ValidationException(
+                                $"Cannot modify meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
                         }
                     }
+                }
+            }
 
-                    if (matchedIncoming == null)
+            if (effectiveStartDate.HasValue)
+            {
+                var existingIds = existingPlan.MealPlanItems
+                    .Select(i => i.MealPlanItemId)
+                    .ToHashSet();
+
+                foreach (var incomingItem in dto.Items)
+                {
+                    bool isNew = !incomingItem.MealPlanItemId.HasValue ||
+                                 incomingItem.MealPlanItemId.Value == Guid.Empty ||
+                                 !existingIds.Contains(incomingItem.MealPlanItemId.Value);
+
+                    if (isNew)
                     {
-                        throw new ValidationException(
-                            $"Cannot delete meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
-                    }
-
-                    bool isModified =
-                        !string.Equals(matchedIncoming.FoodDescription?.Trim(), existingItem.FoodDescription?.Trim(), StringComparison.Ordinal) ||
-                        !string.Equals(matchedIncoming.MealType?.Trim(), existingItem.MealType?.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                        matchedIncoming.WeekNumber != (existingItem.WeekNumber ?? 1) ||
-                        matchedIncoming.DayNumber != (existingItem.DayNumber ?? 1) ||
-                        matchedIncoming.Calories != existingItem.Calories;
-
-                    if (isModified)
-                    {
-                        throw new ValidationException(
-                            $"Cannot modify meal item on {itemDate:dd/MM/yyyy} ({existingItem.MealType}: {existingItem.FoodDescription}) as it is scheduled for today or has already occurred.");
+                        var newItemDate = GetSessionDate(effectiveStartDate.Value, incomingItem.WeekNumber, incomingItem.DayNumber);
+                        if (newItemDate.Date <= today)
+                        {
+                            throw new ValidationException(
+                                $"Cannot add new meal items to today or past dates ({newItemDate:dd/MM/yyyy}). Only upcoming days can be scheduled.");
+                        }
                     }
                 }
             }
@@ -384,6 +393,15 @@ public class MealPlanService : IMealPlanService
                     var existingItem = existingPlan.MealPlanItems.FirstOrDefault(i => i.MealPlanItemId == itemDto.MealPlanItemId.Value);
                     if (existingItem != null)
                     {
+                        if (existingPlan.StartDate.HasValue)
+                        {
+                            var sDate = GetSessionDate(existingPlan.StartDate.Value, existingItem.WeekNumber ?? 1, existingItem.DayNumber ?? 1);
+                            if (sDate.Date <= today)
+                            {
+                                continue;
+                            }
+                        }
+
                         existingItem.WeekNumber = itemDto.WeekNumber;
                         existingItem.DayNumber = itemDto.DayNumber;
                         existingItem.MealType = itemDto.MealType?.Trim() ?? existingItem.MealType;
@@ -417,17 +435,10 @@ public class MealPlanService : IMealPlanService
     }
 
     public static DateTime GetStartMonday(DateTime startDate)
-    {
-        int dayOfWeek = (int)startDate.DayOfWeek;
-        int daysSinceMonday = (dayOfWeek == 0 ? 7 : dayOfWeek) - 1;
-        return startDate.Date.AddDays(-daysSinceMonday);
-    }
+        => PlanScheduleHelper.GetStartMonday(startDate);
 
     public static DateTime GetSessionDate(DateTime startDate, short weekNumber, short dayNumber)
-    {
-        var startMonday = GetStartMonday(startDate);
-        return startMonday.AddDays((weekNumber - 1) * 7 + (dayNumber - 1));
-    }
+        => PlanScheduleHelper.GetSessionDate(startDate, weekNumber, dayNumber);
 
     public static void ValidatePlanConstraints(
         OrderDetail? orderDetail,
@@ -485,7 +496,7 @@ public class MealPlanService : IMealPlanService
                 throw new ValidationException($"Meal plan cannot exceed {maxWeeks} weeks for the selected {totalDays}-day period (highest week found: {highest}).");
             }
 
-            var effectiveDate = (asOfDate ?? DateTime.Today).Date;
+            var effectiveDate = (asOfDate ?? GetBusinessToday()).Date;
             var startMonday = GetStartMonday(startDate.Value.Date);
 
             short upcomingWeek;
@@ -503,6 +514,20 @@ public class MealPlanService : IMealPlanService
             {
                 var hasUpcomingWeekMeal = itemList.Any(e =>
                     e.WeekNumber == upcomingWeek && !string.IsNullOrWhiteSpace(e.FoodDescription));
+
+                if (!hasUpcomingWeekMeal && !isUpdate && effectiveDate >= startMonday && endDate.Value.Date >= effectiveDate)
+                {
+                    for (short w = 1; w <= maxWeeks; w++)
+                    {
+                        if (GetSessionDate(startDate.Value.Date, w, 7).Date > effectiveDate)
+                        {
+                            upcomingWeek = w;
+                            hasUpcomingWeekMeal = itemList.Any(e =>
+                                e.WeekNumber == upcomingWeek && !string.IsNullOrWhiteSpace(e.FoodDescription));
+                            break;
+                        }
+                    }
+                }
 
                 if (!hasUpcomingWeekMeal)
                 {
@@ -560,7 +585,14 @@ public class MealPlanService : IMealPlanService
 
         if (created)
         {
-            await _unitOfWork.SaveChangesAsync(ct);
+            try
+            {
+                await _unitOfWork.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException)
+            {
+                // Concurrent backfill inserted logs for the same day/trainee; safe to continue.
+            }
         }
     }
 
@@ -590,22 +622,31 @@ public class MealPlanService : IMealPlanService
             throw new NotFoundException("Meal item not found.");
 
         var orderBuyerId = item.MealPlan?.OrderDetails?.Order?.BuyerId;
-        if (orderBuyerId.HasValue && orderBuyerId.Value != traineeId)
+        if (!orderBuyerId.HasValue || orderBuyerId.Value != traineeId)
             throw new ForbiddenException("You are not authorized to submit completion for this meal.");
 
         ValidateOrderStatusForTraineeAccess(item.MealPlan?.OrderDetails?.Order);
 
         var parentPlan = item.MealPlan;
+        if (parentPlan != null &&
+            (string.Equals(parentPlan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(parentPlan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(parentPlan.Status, "DELETED", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new BusinessException("This meal plan is not active yet.");
+        }
+
         var businessToday = GetBusinessToday();
         DateTime? scheduledDate = null;
 
         if (parentPlan != null && parentPlan.StartDate.HasValue)
         {
             scheduledDate = ResolveScheduledDate(parentPlan.StartDate, parentPlan.EndDate, item.WeekNumber ?? 1, item.DayNumber ?? 1);
-            if (scheduledDate.HasValue && scheduledDate.Value.Date != businessToday)
-            {
+            if (!scheduledDate.HasValue)
+                throw new ValidationException("This meal is outside the scheduled meal plan dates.");
+
+            if (scheduledDate.Value.Date != businessToday)
                 throw new ValidationException($"You can only complete meals scheduled for today ({businessToday:dd/MM/yyyy}). This meal is scheduled for {scheduledDate.Value:dd/MM/yyyy}.");
-            }
         }
 
         var existingLog = await _mealPlanRepository.GetMealLogAsync(dto.MealPlanItemId, traineeId, ct);
@@ -621,6 +662,9 @@ public class MealPlanService : IMealPlanService
             existingLog.Status = "PENDING_REVIEW";
             existingLog.MediaUrl = mediaUrl;
             if (savedNotes != null) existingLog.Notes = savedNotes;
+            existingLog.CoachFeedback = null;
+            existingLog.ReviewedBy = null;
+            existingLog.ReviewedAt = null;
             existingLog.CreatedAt = now;
             logId = existingLog.MealCompletionLogId;
         }
@@ -706,19 +750,39 @@ public class MealPlanService : IMealPlanService
             throw new NotFoundException("Meal item not found.");
 
         var orderBuyerId = item.MealPlan?.OrderDetails?.Order?.BuyerId;
-        if (orderBuyerId.HasValue && orderBuyerId.Value != traineeId)
+        if (!orderBuyerId.HasValue || orderBuyerId.Value != traineeId)
             throw new ForbiddenException("You are not authorized to update this meal.");
 
         ValidateOrderStatusForTraineeAccess(item.MealPlan?.OrderDetails?.Order);
+
+        var parentPlan = item.MealPlan;
+        if (parentPlan != null &&
+            (string.Equals(parentPlan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(parentPlan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(parentPlan.Status, "DELETED", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new BusinessException("This meal plan is not active yet.");
+        }
+
+        DateTime? scheduledDate = null;
+        if (parentPlan != null && parentPlan.StartDate.HasValue)
+        {
+            scheduledDate = ResolveScheduledDate(parentPlan.StartDate, parentPlan.EndDate, item.WeekNumber ?? 1, item.DayNumber ?? 1);
+            if (!scheduledDate.HasValue || scheduledDate.Value.Date >= GetBusinessToday())
+                throw new ValidationException("You can only add a missed reason for past scheduled meals.");
+        }
 
         var existingLog = await _mealPlanRepository.GetMealLogAsync(dto.MealPlanItemId, traineeId, ct);
         if (existingLog != null && string.Equals(existingLog.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
             throw new ValidationException("Completed meals cannot be marked incomplete.");
 
+        if (existingLog != null && string.Equals(existingLog.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException("Meals pending coach review cannot be marked incomplete.");
+
+        if (existingLog != null && string.Equals(existingLog.Status, "UNCOMPLETE", StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException("Rejected meals cannot be marked with a missed reason.");
+
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-        var scheduledDate = item.MealPlan != null
-            ? ResolveScheduledDate(item.MealPlan.StartDate, item.MealPlan.EndDate, item.WeekNumber ?? 1, item.DayNumber ?? 1)
-            : null;
         var trimmedNote = dto.Notes.Trim();
 
         if (existingLog != null)
@@ -790,32 +854,28 @@ public class MealPlanService : IMealPlanService
         if (!isOwner || parentPlan == null)
             throw new ForbiddenException("You are not authorized to review meals for this meal plan.");
 
-        var existingLog = await _mealPlanRepository.GetMealLogAsync(dto.MealPlanItemId, dto.TraineeId, ct);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var orderBuyerId = parentPlan.OrderDetails?.Order?.BuyerId;
+        if (!orderBuyerId.HasValue || orderBuyerId.Value != dto.TraineeId)
+            throw new ForbiddenException("You are not authorized to review meals for this trainee.");
 
-        if (existingLog == null)
+        ValidateOrderStatusForTraineeAccess(parentPlan.OrderDetails?.Order);
+
+        var existingLog = await _mealPlanRepository.GetMealLogAsync(dto.MealPlanItemId, dto.TraineeId, ct);
+        if (existingLog == null || string.Equals(existingLog.Status, "INCOMPLETE", StringComparison.OrdinalIgnoreCase))
         {
-            existingLog = new MealCompletionLog
-            {
-                MealCompletionLogId = Guid.NewGuid(),
-                TraineeId = dto.TraineeId,
-                MealPlanItemId = dto.MealPlanItemId,
-                LogDate = now,
-                Status = normalizedDecision,
-                CoachFeedback = feedback,
-                ReviewedBy = coachId,
-                ReviewedAt = now,
-                CreatedAt = now
-            };
-            await _mealPlanRepository.AddMealLogAsync(existingLog, ct);
+            throw new BusinessException("Trainee has not submitted a completion request for this meal yet.");
         }
-        else
+
+        if (!string.Equals(existingLog.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase))
         {
-            existingLog.Status = normalizedDecision;
-            existingLog.CoachFeedback = feedback;
-            existingLog.ReviewedBy = coachId;
-            existingLog.ReviewedAt = now;
+            throw new BusinessException("This meal submission has already been reviewed.");
         }
+
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        existingLog.Status = normalizedDecision;
+        existingLog.CoachFeedback = feedback;
+        existingLog.ReviewedBy = coachId;
+        existingLog.ReviewedAt = now;
 
         await _unitOfWork.SaveChangesAsync(ct);
 
@@ -942,9 +1002,7 @@ public class MealPlanService : IMealPlanService
         int totalCount = weeks.Sum(w => w.TotalMeals);
         int completedCount = weeks.Sum(w => w.CompletedMeals);
         int missedCount = weeks.Sum(w => w.MissedMeals);
-        double adherenceRate = (completedCount + missedCount) > 0
-            ? Math.Round((double)completedCount / (completedCount + missedCount) * 100, 1)
-            : (totalCount > 0 ? 100 : 0);
+        double adherenceRate = PlanScheduleHelper.CalculateAdherenceRate(completedCount, missedCount, totalCount);
 
         return new CoachTraineeMealProgressDto
         {
@@ -986,9 +1044,7 @@ public class MealPlanService : IMealPlanService
         int totalCount = weeks.Sum(w => w.TotalMeals);
         int completedCount = weeks.Sum(w => w.CompletedMeals);
         int missedCount = weeks.Sum(w => w.MissedMeals);
-        double adherenceRate = (completedCount + missedCount) > 0
-            ? Math.Round((double)completedCount / (completedCount + missedCount) * 100, 1)
-            : (totalCount > 0 ? 100 : 0);
+        double adherenceRate = PlanScheduleHelper.CalculateAdherenceRate(completedCount, missedCount, totalCount);
 
         return new TraineeMealPlanDto
         {
@@ -1107,19 +1163,5 @@ public class MealPlanService : IMealPlanService
     }
 
     private static DateTime? ResolveScheduledDate(DateTime? planStartDate, DateTime? planEndDate, short weekNumber, short dayNumber)
-    {
-        if (!planStartDate.HasValue)
-        {
-            return null;
-        }
-
-        var date = GetSessionDate(planStartDate.Value.Date, weekNumber, dayNumber);
-
-        if (planEndDate.HasValue && date.Date > planEndDate.Value.Date)
-        {
-            return null;
-        }
-
-        return date;
-    }
+        => PlanScheduleHelper.ResolveScheduledDate(planStartDate, planEndDate, weekNumber, dayNumber);
 }

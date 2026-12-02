@@ -81,6 +81,9 @@ public class CoachService : ICoachService
 
     public async Task<PagedResultDto<CoachListDto>> GetAllCoachesAsync(string? searchKeyword = null, int? minExperience = null, string? sortBy = null, int pageNumber = 1, int pageSize = 6, CancellationToken cancellationToken = default)
     {
+        pageNumber = Math.Max(1, pageNumber);
+        pageSize = pageSize < 1 ? 6 : Math.Min(pageSize, 100);
+
         var (items, totalCount) = await _coachProfiles.GetAllCoachesWithDetailsAsync(searchKeyword, minExperience, sortBy, pageNumber, pageSize, cancellationToken);
 
         var dtos = items.Select(c =>
@@ -216,59 +219,6 @@ public class CoachService : ICoachService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return await GetCoachDetailsAsync(coachId, cancellationToken);
-    }
-
-    public async Task<ApiResponseDto<bool>> UpdateReviewAsync(Guid reviewId, Guid traineeId, FitSocial.Application.DTOs.Coaches.UpdateReviewDto dto, CancellationToken cancellationToken = default)
-    {
-        var review = await _reviewRepository.GetByIdAsync(reviewId, cancellationToken);
-        if (review == null) throw new NotFoundException("Review not found.");
-
-        // Chặn không cho phép sửa review của người khác
-        if (review.TraineeId != traineeId) throw new UnauthorizedAccessException("You can only edit your own review.");
-
-        // Quy tắc: chỉ được sửa 1 lần
-        if (review.IsEdited == true)
-        {
-            throw new ValidationException("This review has been edited once and cannot be edited further.");
-        }
-
-        review.Rating = dto.Rating;
-        review.Comment = dto.Comment;
-        review.UpdatedAt = DateTime.UtcNow;
-        review.IsEdited = true;
-
-        _reviewRepository.Update(review);
-        try
-        {
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
-        {
-            throw new ValidationException("Review was modified by another request. Please reload and try again.");
-        }
-
-        return ApiResponseDto<bool>.Ok(true, "Review updated successfully.");
-    }
-
-    public async Task<ApiResponseDto<bool>> DeleteReviewAsync(Guid reviewId, Guid traineeId, CancellationToken cancellationToken = default)
-    {
-        var review = await _reviewRepository.GetByIdAsync(reviewId, cancellationToken);
-        if (review == null) throw new NotFoundException("Review not found.");
-
-        // Chặn không cho phép xóa review của người khác
-        if (review.TraineeId != traineeId) throw new UnauthorizedAccessException("You can only delete your own review.");
-
-        _reviewRepository.Remove(review);
-        try
-        {
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
-        {
-            throw new ValidationException("Review was modified by another request. Please reload and try again.");
-        }
-
-        return ApiResponseDto<bool>.Ok(true, "Review deleted successfully.");
     }
 
     public async Task<ApiResponseDto<CoachApplicationListResponseDto>> GetCoachApplicationsAsync(

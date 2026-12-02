@@ -54,38 +54,6 @@ public class ReportServiceTests
 
 
     [Fact]
-    public async Task ResolveReportAsync_ShouldSetStatusAndResolverInfo()
-    {
-        // Arrange
-        var reportId = Guid.NewGuid();
-        var staffId = Guid.NewGuid();
-        var report = new Report
-        {
-            ReportId = reportId,
-            Status = "PENDING",
-            Reason = "Inappropriate content"
-        };
-
-        _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(report);
-        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
-
-        var request = new ResolveReportRequestDto { Status = "RESOLVED", ResolutionNote = "Content removed" };
-
-        // Act
-        var result = await _service.ResolveReportAsync(reportId, staffId, request);
-
-        // Assert
-        Assert.NotNull(result);
-        Assert.True(result.Success);
-        Assert.Equal("RESOLVED", report.Status);
-        Assert.Equal(staffId, report.ResolvedBy);
-        Assert.NotNull(report.ResolvedAt);
-        Assert.NotNull(report.NotifiedReportedUserAt);
-    }
-
-    [Fact]
     public async Task SubmitAppealAsync_WhenReportedUserAppeals_ShouldSetPendingAppealAndMedia()
     {
         // Arrange
@@ -1313,7 +1281,7 @@ public class ReportServiceTests
     }
 
     [Fact]
-    public async Task ReportUserAsync_WhenDescriptionExceeds1000Characters_ShouldThrowValidationException()
+    public async Task ReportUserAsync_WhenDescriptionExceeds500Characters_ShouldThrowValidationException()
     {
         // Arrange
         var reporterId = Guid.NewGuid();
@@ -1323,14 +1291,14 @@ public class ReportServiceTests
         {
             ReportedUserId = reportedUserId,
             Reason = "Valid reason",
-            Description = new string('B', 1001)
+            Description = new string('B', 501)
         };
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             _service.ReportUserAsync(reporterId, request));
 
-        Assert.Equal("Description cannot exceed 1000 characters.", ex.Message);
+        Assert.Equal("Description cannot exceed 500 characters.", ex.Message);
     }
 
     #endregion

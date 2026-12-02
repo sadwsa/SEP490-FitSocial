@@ -19,6 +19,10 @@ namespace FitSocial.Application.Services;
 
 public class AppealService : IAppealService
 {
+    public const int LockedAccountAppealWindowDays = 3;
+    public const string LockedAppealWindowExpiredMessage =
+        "The appeal window has expired. Locked accounts can only submit an appeal within 3 days of being locked.";
+
     private readonly IAppealRepository _appealRepository;
     private readonly IReportRepository _reportRepository;
     private readonly IUserRepository _userRepository;
@@ -96,6 +100,12 @@ public class AppealService : IAppealService
         if (!isReportedUser)
         {
             throw new ForbiddenException("You can only appeal reports that were filed against your own account or content.");
+        }
+
+        // Locked accounts can only submit an appeal within the first 3 days after being locked
+        if (user.IsLocked == true && IsLockedAccountAppealWindowExpired(user, report))
+        {
+            throw new BusinessException(LockedAppealWindowExpiredMessage);
         }
 
         // Check if an active appeal already exists
@@ -191,6 +201,19 @@ public class AppealService : IAppealService
         // Fetch user's reports (reports where ReportedUserId == effectiveUserId or ReportedPost.AuthorId == effectiveUserId)
         var myReports = await _reportRepository.GetReportsForUserAppealAsync(effectiveUserId, cancellationToken);
 
+        var user = await _userRepository.GetByIdAsync(effectiveUserId, cancellationToken);
+        if (user != null && user.IsLocked == true)
+        {
+            var latestReport = myReports
+                .OrderByDescending(r => r.ResolvedAt ?? r.NotifiedReportedUserAt ?? r.CreatedAt)
+                .FirstOrDefault();
+
+            if (IsLockedAccountAppealWindowExpired(user, latestReport))
+            {
+                throw new BusinessException(LockedAppealWindowExpiredMessage);
+            }
+        }
+
         var dtos = new List<AppealableReportDto>();
         foreach (var r in myReports)
         {
@@ -223,6 +246,12 @@ public class AppealService : IAppealService
             throw new ForbiddenException("You do not have permission to view details of this report.");
         }
 
+        var user = await _userRepository.GetByIdAsync(effectiveUserId, cancellationToken);
+        if (user != null && user.IsLocked == true && IsLockedAccountAppealWindowExpired(user, report))
+        {
+            throw new BusinessException(LockedAppealWindowExpiredMessage);
+        }
+
         var existingAppeal = await _appealRepository.GetByReportIdAsync(report.ReportId, cancellationToken);
         return ApiResponseDto<AppealableReportDto>.Ok(MapToAppealableReportDto(report, existingAppeal), "Report details retrieved successfully.");
     }
@@ -247,6 +276,45 @@ public class AppealService : IAppealService
         }
 
         return ApiResponseDto<AppealDetailDto>.Ok(MapToAppealDetailDto(appeal, appeal.Report), "Appeal details retrieved successfully.");
+    }
+
+    public static DateTime? GetLockedAtUtc(User? user, Report? report = null)
+    {
+        if (user == null || user.IsLocked != true)
+        {
+            return null;
+        }
+
+        DateTime? rawLockedAt = user.UpdatedAt ?? report?.ResolvedAt ?? report?.NotifiedReportedUserAt;
+        if (!rawLockedAt.HasValue)
+        {
+            return null;
+        }
+
+        return rawLockedAt.Value.Kind switch
+        {
+            DateTimeKind.Utc => rawLockedAt.Value,
+            DateTimeKind.Local => rawLockedAt.Value.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(rawLockedAt.Value, DateTimeKind.Utc)
+        };
+    }
+
+    public static DateTime? GetLockedAccountAppealDeadlineUtc(User? user, Report? report = null)
+    {
+        var lockedAtUtc = GetLockedAtUtc(user, report);
+        return lockedAtUtc?.AddDays(LockedAccountAppealWindowDays);
+    }
+
+    public static bool IsLockedAccountAppealWindowExpired(User? user, Report? report = null, DateTime? utcNow = null)
+    {
+        var deadlineUtc = GetLockedAccountAppealDeadlineUtc(user, report);
+        if (!deadlineUtc.HasValue)
+        {
+            return false;
+        }
+
+        var now = utcNow ?? DateTime.UtcNow;
+        return now > deadlineUtc.Value;
     }
 
     public string GenerateAppealToken(User user)

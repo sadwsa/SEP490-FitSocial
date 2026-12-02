@@ -180,13 +180,35 @@ public class AuthService : IAuthService
         {
             if (user.WarningCount >= 3)
             {
+                var appealDeadlineUtc = AppealService.GetLockedAccountAppealDeadlineUtc(user);
+                if (AppealService.IsLockedAccountAppealWindowExpired(user))
+                {
+                    const string expiredMsg = "Your account has been locked due to multiple reports. The 3-day appeal window has expired, so you can no longer submit an appeal.";
+                    return new ApiResponseDto<AuthResponseDto>
+                    {
+                        Success = false,
+                        Message = expiredMsg,
+                        Data = new AuthResponseDto
+                        {
+                            IsBlockedDueToReports = true,
+                            BlockReasonMessage = expiredMsg,
+                            AppealToken = null,
+                            WarningCount = user.WarningCount,
+                            IsAppealWindowExpired = true,
+                            AppealDeadlineUtc = appealDeadlineUtc
+                        }
+                    };
+                }
+
                 var appealToken = _appealService.GenerateAppealToken(user);
                 var blockedData = new AuthResponseDto
                 {
                     IsBlockedDueToReports = true,
                     BlockReasonMessage = "Your account has been blocked due to multiple reports. You can submit an appeal if you believe this decision is incorrect.",
                     AppealToken = appealToken,
-                    WarningCount = user.WarningCount
+                    WarningCount = user.WarningCount,
+                    IsAppealWindowExpired = false,
+                    AppealDeadlineUtc = appealDeadlineUtc
                 };
                 return new ApiResponseDto<AuthResponseDto>
                 {
@@ -680,13 +702,35 @@ public class AuthService : IAuthService
             {
                 if (user.WarningCount >= 3)
                 {
+                    var appealDeadlineUtc = AppealService.GetLockedAccountAppealDeadlineUtc(user);
+                    if (AppealService.IsLockedAccountAppealWindowExpired(user))
+                    {
+                        const string expiredMsg = "Your account has been locked due to multiple reports. The 3-day appeal window has expired, so you can no longer submit an appeal.";
+                        return new ApiResponseDto<AuthResponseDto>
+                        {
+                            Success = false,
+                            Message = expiredMsg,
+                            Data = new AuthResponseDto
+                            {
+                                IsBlockedDueToReports = true,
+                                BlockReasonMessage = expiredMsg,
+                                AppealToken = null,
+                                WarningCount = user.WarningCount,
+                                IsAppealWindowExpired = true,
+                                AppealDeadlineUtc = appealDeadlineUtc
+                            }
+                        };
+                    }
+
                     var appealToken = _appealService.GenerateAppealToken(user);
                     var blockedData = new AuthResponseDto
                     {
                         IsBlockedDueToReports = true,
                         BlockReasonMessage = "Your account has been blocked due to multiple reports. You can submit an appeal if you believe this decision is incorrect.",
                         AppealToken = appealToken,
-                        WarningCount = user.WarningCount
+                        WarningCount = user.WarningCount,
+                        IsAppealWindowExpired = false,
+                        AppealDeadlineUtc = appealDeadlineUtc
                     };
                     return new ApiResponseDto<AuthResponseDto>
                     {

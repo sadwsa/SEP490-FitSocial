@@ -274,6 +274,12 @@ public class ReportService : IReportService
             throw new ForbiddenException("Only the reported user can submit an appeal for this report.");
         }
 
+        var appealer = await _userRepository.GetByIdAsync(userId, cancellationToken);
+        if (appealer != null && appealer.IsLocked == true && AppealService.IsLockedAccountAppealWindowExpired(appealer, report))
+        {
+            throw new BusinessException(AppealService.LockedAppealWindowExpiredMessage);
+        }
+
         if (report.AppealStatus == "APPROVED" || report.AppealStatus == "PENDING")
         {
             throw new BusinessException($"Cannot submit appeal because current appeal status is '{report.AppealStatus}'.");

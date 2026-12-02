@@ -84,6 +84,8 @@ public class AuthResponse
     public bool IsPaymentPending { get; set; }
     public string? AppealToken { get; set; }
     public int? WarningCount { get; set; }
+    public bool IsAppealWindowExpired { get; set; }
+    public DateTime? AppealDeadlineUtc { get; set; }
 }
 
 public class UserInfo

@@ -62,7 +62,7 @@
                 <div>
                     <h3 class="text-sm font-bold text-amber-900">Appeal Access Session Active</h3>
                     <p class="text-xs text-amber-800 mt-0.5 leading-relaxed">
-                        Your account has reached the report threshold. This secure session grants you direct access to review the reports on file and submit an explanation with supporting evidence.
+                        Your account has reached the report threshold. This secure session grants you direct access to review the reports on file and submit an explanation with supporting evidence. Note: Locked accounts can only submit an appeal within <strong>3 days</strong> of being locked.
                     </p>
                 </div>
             </div>
@@ -473,6 +473,11 @@
             if (reportsRes.Success && reportsRes.Data != null)
             {
                 _appealableReports = reportsRes.Data;
+            }
+            else if (!reportsRes.Success && !string.IsNullOrWhiteSpace(reportsRes.Message))
+            {
+                _criticalError = reportsRes.Message;
+                return;
             }
 
             // Try to match preselected report

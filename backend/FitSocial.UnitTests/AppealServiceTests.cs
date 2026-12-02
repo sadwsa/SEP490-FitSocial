@@ -404,4 +404,159 @@ public class AppealServiceTests
         // Act & Assert
         await Assert.ThrowsAsync<ForbiddenException>(() => _service.GetReportForAppealAsync(reportId, callerUserId, null));
     }
+
+    [Fact]
+    public async Task SubmitAppealAsync_LockedAccountWithin3Days_Succeeds()
+    {
+        var userId = Guid.NewGuid();
+        var reportId = Guid.NewGuid();
+
+        var user = new User
+        {
+            UserId = userId,
+            Email = "locked-recent@example.com",
+            FullName = "Recently Locked User",
+            RoleCode = RoleConstants.Coach,
+            IsLocked = true,
+            WarningCount = 3,
+            UpdatedAt = DateTime.UtcNow.AddDays(-2)
+        };
+
+        var report = new Report
+        {
+            ReportId = reportId,
+            ReportedUserId = userId,
+            Status = "RESOLVED",
+            ResolvedAt = DateTime.UtcNow.AddDays(-2)
+        };
+
+        var token = _service.GenerateAppealToken(user);
+
+        _mockUserRepo.Setup(u => u.GetByIdAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(user);
+        _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
+        _mockAppealRepo.Setup(a => a.HasActiveAppealForReportAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var request = new SubmitAppealRequestDto
+        {
+            ReportId = reportId,
+            Reason = "Within 3-day appeal window",
+            Content = "Submitting my appeal within 2 days of my account being locked.",
+            AppealToken = token
+        };
+
+        var result = await _service.SubmitAppealAsync(null, request);
+
+        Assert.NotNull(result);
+        Assert.True(result.Success);
+        Assert.Equal("PENDING", result.Data?.Status);
+    }
+
+    [Fact]
+    public async Task SubmitAppealAsync_LockedAccountPast3Days_ThrowsBusinessException()
+    {
+        var userId = Guid.NewGuid();
+        var reportId = Guid.NewGuid();
+
+        var user = new User
+        {
+            UserId = userId,
+            Email = "locked-expired@example.com",
+            FullName = "Expired Locked User",
+            RoleCode = RoleConstants.Coach,
+            IsLocked = true,
+            WarningCount = 3,
+            UpdatedAt = DateTime.UtcNow.AddDays(-3).AddMinutes(-5)
+        };
+
+        var report = new Report
+        {
+            ReportId = reportId,
+            ReportedUserId = userId,
+            Status = "RESOLVED",
+            ResolvedAt = DateTime.UtcNow.AddDays(-3).AddMinutes(-5)
+        };
+
+        var token = _service.GenerateAppealToken(user);
+
+        _mockUserRepo.Setup(u => u.GetByIdAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(user);
+        _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
+
+        var request = new SubmitAppealRequestDto
+        {
+            ReportId = reportId,
+            Reason = "Past 3-day appeal window",
+            Content = "Trying to appeal after the 3-day window has already expired.",
+            AppealToken = token
+        };
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.SubmitAppealAsync(null, request));
+        Assert.Contains("within 3 days of being locked", ex.Message);
+    }
+
+    [Fact]
+    public async Task GetAppealableReportsAsync_LockedAccountPast3Days_ThrowsBusinessException()
+    {
+        var userId = Guid.NewGuid();
+        var user = new User
+        {
+            UserId = userId,
+            Email = "locked-expired2@example.com",
+            FullName = "Expired Locked User",
+            RoleCode = RoleConstants.Trainee,
+            IsLocked = true,
+            WarningCount = 3,
+            UpdatedAt = DateTime.UtcNow.AddDays(-4)
+        };
+
+        var token = _service.GenerateAppealToken(user);
+        _mockUserRepo.Setup(u => u.GetByIdAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(user);
+        _mockReportRepo.Setup(r => r.GetReportsForUserAppealAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(new List<Report>());
+
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => _service.GetAppealableReportsAsync(null, token));
+        Assert.Contains("within 3 days of being locked", ex.Message);
+    }
+
+    [Fact]
+    public async Task SubmitAppealAsync_UnlockedAccountOlderThan3Days_StillSucceeds()
+    {
+        var userId = Guid.NewGuid();
+        var reportId = Guid.NewGuid();
+
+        var user = new User
+        {
+            UserId = userId,
+            Email = "coach-blocked-not-locked@example.com",
+            FullName = "Coach With Active Packages",
+            RoleCode = RoleConstants.Coach,
+            IsLocked = false,
+            WarningCount = 3,
+            UpdatedAt = DateTime.UtcNow.AddDays(-10)
+        };
+
+        var report = new Report
+        {
+            ReportId = reportId,
+            ReportedUserId = userId,
+            Status = "RESOLVED",
+            ResolvedAt = DateTime.UtcNow.AddDays(-10)
+        };
+
+        _mockUserRepo.Setup(u => u.GetByIdAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(user);
+        _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
+        _mockAppealRepo.Setup(a => a.HasActiveAppealForReportAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var request = new SubmitAppealRequestDto
+        {
+            ReportId = reportId,
+            Reason = "Blocked coach appeal",
+            Content = "My account is not locked so I should still be able to appeal."
+        };
+
+        var result = await _service.SubmitAppealAsync(userId, request);
+
+        Assert.NotNull(result);
+        Assert.True(result.Success);
+    }
 }

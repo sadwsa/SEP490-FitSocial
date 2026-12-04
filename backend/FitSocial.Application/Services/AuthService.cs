@@ -1,4 +1,5 @@
 using FitSocial.Application.DTOs.Auth;
+using FitSocial.Application.DTOs.Coach;
 using FitSocial.Application.DTOs.Common;
 using FitSocial.Application.Interfaces;
 using FitSocial.Domain.Constants;
@@ -236,7 +237,12 @@ public class AuthService : IAuthService
                 if (approval == "PENDING")
                     return ApiResponseDto<AuthResponseDto>.Fail("Your account application is currently under credential verification. Please check back later.");
                 if (approval == "REJECTED")
-                    return ApiResponseDto<AuthResponseDto>.Fail("Your coach application has been rejected. Please check your email for details and resubmission instructions.");
+                {
+                    var canReregister = CoachConstants.CanReregisterAfterRejection(profile?.ApprovalStatus);
+                    return ApiResponseDto<AuthResponseDto>.Fail(canReregister
+                        ? "Your coach application has been rejected. You can register again with the same email to submit a new application."
+                        : "Your coach application has been rejected. Please check your email for details and resubmission instructions.");
+                }
             }
             return ApiResponseDto<AuthResponseDto>.Fail("This account has been locked. Please contact an administrator.");
         }
@@ -418,26 +424,38 @@ public class AuthService : IAuthService
         }
             
         var existing = await _users.FindByEmailAsync(normalizedEmail);
+        User? reRegistrationUser = null;
+        CoachProfile? reRegistrationProfile = null;
         if (existing != null)
         {
-            if (existing.IsLocked == true)
+            reRegistrationProfile = await _coachProfiles.GetByIdAsync(existing.UserId);
+            if (reRegistrationProfile != null &&
+                CoachConstants.CanReregisterAfterRejection(reRegistrationProfile.ApprovalStatus))
             {
-                var hasActiveSubscription = false;
-                if (_coachUpgrades != null)
-                {
-                    var latestUpgrade = await _coachUpgrades.GetLatestFinishedByCoachIdAsync(existing.UserId);
-                    hasActiveSubscription = latestUpgrade != null && latestUpgrade.Status == "ACTIVE";
-                }
-                if (!hasActiveSubscription)
-                {
-                    return ApiResponseDto<User>.Fail("This email is already registered but payment is pending. Please sign in to complete payment.");
-                }
+                // Rejected coach: reuse the same UserId so payment/bank-account history is kept.
+                reRegistrationUser = existing;
             }
-            return ApiResponseDto<User>.Fail("This email is already in use.");
+            else
+            {
+                if (existing.IsLocked == true)
+                {
+                    var hasActiveSubscription = false;
+                    if (_coachUpgrades != null)
+                    {
+                        var latestUpgrade = await _coachUpgrades.GetLatestFinishedByCoachIdAsync(existing.UserId);
+                        hasActiveSubscription = latestUpgrade != null && latestUpgrade.Status == "ACTIVE";
+                    }
+                    if (!hasActiveSubscription)
+                    {
+                        return ApiResponseDto<User>.Fail("This email is already registered but payment is pending. Please sign in to complete payment.");
+                    }
+                }
+                return ApiResponseDto<User>.Fail("This email is already in use.");
+            }
         }
 
         var normalizedPhone = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
-        if (normalizedPhone != null && await _users.ExistsByPhoneAsync(normalizedPhone, null))
+        if (normalizedPhone != null && await _users.ExistsByPhoneAsync(normalizedPhone, reRegistrationUser?.UserId))
         {
             return ApiResponseDto<User>.Fail("This phone number is already in use.");
         }   
@@ -463,107 +481,177 @@ public class AuthService : IAuthService
             return ApiResponseDto<User>.Fail(ekycResult.Error ?? "ID verification failed.");
         }
 
-        if (await _ekycs.ExistsByIdCardNumberAsync(ekycResult.Result.IdCardNumber, null))
+        if (await _ekycs.ExistsByIdCardNumberAsync(ekycResult.Result.IdCardNumber, reRegistrationUser?.UserId))
         {
             return ApiResponseDto<User>.Fail("This ID card has already been used for another coach.");
         }
 
         var now = DateTime.UtcNow;
-        var user = new User
+        User user;
+        CoachProfile profile;
+        if (reRegistrationUser != null && reRegistrationProfile != null)
         {
-            UserId = Guid.NewGuid(),
-            Email = normalizedEmail,
-            FullName = request.FullName.Trim(),
-            PasswordHash = _passwordHasher.HashPassword(request.Password),
-            PhoneNumber = normalizedPhone,
-            Gender = string.IsNullOrWhiteSpace(request.Gender) ? null : request.Gender.Trim(),
-            DateOfBirth = request.DateOfBirth,
-            RoleCode = RoleConstants.Coach,
-            IsInternal = false,
-            IsLocked = true,
-            CreatedAt = now,
-            UpdatedAt = now,
-            CoachProfileCoach = new CoachProfile { ApprovalStatus = "PENDING", Status = "ACTIVE", UpdatedAt = now }
-        };
-        user.CoachProfileCoach.CoachId = user.UserId;
-        await _users.AddAsync(user);
-        var profile = user.CoachProfileCoach;
+            // Same account: overwrite identity/contact data, keep Orders, Payments,
+            // CoachUpgrades, bank accounts and other history attached to this UserId.
+            user = reRegistrationUser;
+            user.Email = normalizedEmail;
+            user.FullName = request.FullName.Trim();
+            user.PasswordHash = _passwordHasher.HashPassword(request.Password);
+            user.PhoneNumber = normalizedPhone;
+            user.Gender = string.IsNullOrWhiteSpace(request.Gender) ? null : request.Gender.Trim();
+            user.DateOfBirth = request.DateOfBirth;
+            user.RoleCode = RoleConstants.Coach;
+            user.IsLocked = true;
+            user.UpdatedAt = now;
+
+            profile = reRegistrationProfile;
+        }
+        else
+        {
+            user = new User
+            {
+                UserId = Guid.NewGuid(),
+                Email = normalizedEmail,
+                FullName = request.FullName.Trim(),
+                PasswordHash = _passwordHasher.HashPassword(request.Password),
+                PhoneNumber = normalizedPhone,
+                Gender = string.IsNullOrWhiteSpace(request.Gender) ? null : request.Gender.Trim(),
+                DateOfBirth = request.DateOfBirth,
+                RoleCode = RoleConstants.Coach,
+                IsInternal = false,
+                IsLocked = true,
+                CreatedAt = now,
+                UpdatedAt = now,
+                CoachProfileCoach = new CoachProfile { ApprovalStatus = "PENDING", Status = "ACTIVE", UpdatedAt = now }
+            };
+            user.CoachProfileCoach.CoachId = user.UserId;
+            await _users.AddAsync(user);
+            profile = user.CoachProfileCoach;
+        }
 
         profile.ApprovalStatus = "PENDING";
+        profile.ApprovedBy = null;
         profile.Status = "ACTIVE";
         profile.ExperienceYears = request.ExperienceYears;
         profile.Bio = string.IsNullOrWhiteSpace(request.Biography) ? null : request.Biography.Trim();
-        var firstCertUrl = request.Certificates?.FirstOrDefault()?.CertificateUrl ?? request.CertificateUrl;
-        profile.CertificateUrl = string.IsNullOrWhiteSpace(firstCertUrl) ? null : firstCertUrl.Trim();
         profile.IdentityCardUrl = request.FrontCardUrl!.Trim();
         profile.UpdatedAt = now;
 
-        await _ekycs.AddAsync(new CoachEkycVerification
+        // Re-registration: overwrite the previous eKYC record instead of adding a second one,
+        // otherwise the old rejected certificate/eKYC data would keep influencing approval.
+        var existingEkycRows = reRegistrationUser != null
+            ? await _ekycs.ListByCoachIdAsync(user.UserId)
+            : new List<CoachEkycVerification>();
+        var ekycRow = existingEkycRows.FirstOrDefault();
+        if (ekycRow == null)
         {
-            EkycId = Guid.NewGuid(),
-            CoachId = user.UserId,
-            EncryptedIdCardNumber = _encryptionService.Encrypt(ekycResult.Result.IdCardNumber, deterministic: true),
-            FullNameOnCard = ekycResult.Result.FullNameOnCard,
-            DateOfBirthOnCard = ekycResult.Result.DateOfBirthOnCard,
-            Birthplace = ekycResult.Result.Birthplace,
-            Sex = ekycResult.Result.Sex,
-            Address = ekycResult.Result.Address,
-            Province = ekycResult.Result.Province,
-            District = ekycResult.Result.District,
-            Ward = ekycResult.Result.Ward,
-            ProvinceCode = ekycResult.Result.ProvinceCode,
-            DistrictCode = ekycResult.Result.DistrictCode,
-            WardCode = ekycResult.Result.WardCode,
-            Street = ekycResult.Result.Street,
-            Nationality = ekycResult.Result.Nationality,
-            Religion = ekycResult.Result.Religion,
-            Ethnicity = ekycResult.Result.Ethnicity,
-            Expiry = ekycResult.Result.Expiry,
-            Feature = ekycResult.Result.Feature,
-            IssueDate = ekycResult.Result.IssueDate,
-            IssueBy = ekycResult.Result.IssueBy,
-            DocumentType = ekycResult.Result.DocumentType,
-            LivenessScore = ekycResult.Result.LivenessScore,
-            FaceMatchConfidence = ekycResult.Result.FaceMatchConfidence,
-            EncryptedRawInformationJson = _encryptionService.Encrypt(string.IsNullOrEmpty(ekycResult.Result.RawInformationJson) ? "" : ekycResult.Result.RawInformationJson),
-            FrontCardUrl = request.FrontCardUrl!.Trim(),
-            BackCardUrl = request.BackCardUrl!.Trim(),
-            FaceImageUrl = request.FaceImageUrl!.Trim(),
-            VerificationStatus = ekycResult.Result.VerificationStatus,
-            FailureReason = ekycResult.Result.FailureReason,
-            CreatedAt = now,
-            UpdatedAt = now
-        });
+            ekycRow = new CoachEkycVerification
+            {
+                EkycId = Guid.NewGuid(),
+                CoachId = user.UserId,
+                CreatedAt = now
+            };
+            await _ekycs.AddAsync(ekycRow);
+        }
+        else if (existingEkycRows.Count > 1)
+        {
+            _ekycs.RemoveRange(existingEkycRows.Skip(1));
+        }
 
+        ekycRow.CoachId = user.UserId;
+        ekycRow.EncryptedIdCardNumber = _encryptionService.Encrypt(ekycResult.Result.IdCardNumber, deterministic: true);
+        ekycRow.FullNameOnCard = ekycResult.Result.FullNameOnCard;
+        ekycRow.DateOfBirthOnCard = ekycResult.Result.DateOfBirthOnCard;
+        ekycRow.Birthplace = ekycResult.Result.Birthplace;
+        ekycRow.Sex = ekycResult.Result.Sex;
+        ekycRow.Address = ekycResult.Result.Address;
+        ekycRow.Province = ekycResult.Result.Province;
+        ekycRow.District = ekycResult.Result.District;
+        ekycRow.Ward = ekycResult.Result.Ward;
+        ekycRow.ProvinceCode = ekycResult.Result.ProvinceCode;
+        ekycRow.DistrictCode = ekycResult.Result.DistrictCode;
+        ekycRow.WardCode = ekycResult.Result.WardCode;
+        ekycRow.Street = ekycResult.Result.Street;
+        ekycRow.Nationality = ekycResult.Result.Nationality;
+        ekycRow.Religion = ekycResult.Result.Religion;
+        ekycRow.Ethnicity = ekycResult.Result.Ethnicity;
+        ekycRow.Expiry = ekycResult.Result.Expiry;
+        ekycRow.Feature = ekycResult.Result.Feature;
+        ekycRow.IssueDate = ekycResult.Result.IssueDate;
+        ekycRow.IssueBy = ekycResult.Result.IssueBy;
+        ekycRow.DocumentType = ekycResult.Result.DocumentType;
+        ekycRow.LivenessScore = ekycResult.Result.LivenessScore;
+        ekycRow.FaceMatchConfidence = ekycResult.Result.FaceMatchConfidence;
+        ekycRow.EncryptedRawInformationJson = _encryptionService.Encrypt(string.IsNullOrEmpty(ekycResult.Result.RawInformationJson) ? "" : ekycResult.Result.RawInformationJson);
+        ekycRow.FrontCardUrl = request.FrontCardUrl!.Trim();
+        ekycRow.BackCardUrl = request.BackCardUrl!.Trim();
+        ekycRow.FaceImageUrl = request.FaceImageUrl!.Trim();
+        ekycRow.VerificationStatus = ekycResult.Result.VerificationStatus;
+        ekycRow.FailureReason = ekycResult.Result.FailureReason;
+        ekycRow.UpdatedAt = now;
+
+        var certificateInputs = new List<CoachCertificateDto>();
         if (request.Certificates != null)
         {
-            foreach (var cert in request.Certificates.Where(c => !string.IsNullOrWhiteSpace(c.CertificateUrl)))
+            certificateInputs.AddRange(request.Certificates
+                .Where(c => !string.IsNullOrWhiteSpace(c.CertificateUrl))
+                .Select(c => new CoachCertificateDto
+                {
+                    CertificateName = string.IsNullOrWhiteSpace(c.CertificateName) ? null : c.CertificateName.Trim(),
+                    CertificateUrl = c.CertificateUrl.Trim(),
+                    IssuedBy = c.IssuedBy,
+                    IssuedDate = c.IssuedDate,
+                    ExpiryDate = c.ExpiryDate
+                }));
+        }
+        if (certificateInputs.Count == 0 && !string.IsNullOrWhiteSpace(request.CertificateUrl))
+        {
+            certificateInputs.Add(new CoachCertificateDto
             {
-                await _certificates.AddAsync(new CoachCertificate
+                CertificateName = "Primary Certificate",
+                CertificateUrl = request.CertificateUrl.Trim()
+            });
+        }
+
+        profile.CertificateUrl = certificateInputs.FirstOrDefault()?.CertificateUrl;
+
+        var existingCertRows = reRegistrationUser != null
+            ? await _certificates.ListByCoachIdAsync(user.UserId)
+            : new List<CoachCertificate>();
+        for (var i = 0; i < certificateInputs.Count; i++)
+        {
+            var input = certificateInputs[i];
+            CoachCertificate certRow;
+            if (i < existingCertRows.Count)
+            {
+                certRow = existingCertRows[i];
+                certRow.UpdatedAt = now;
+            }
+            else
+            {
+                certRow = new CoachCertificate
                 {
                     CertificateId = Guid.NewGuid(),
                     CoachId = user.UserId,
-                    CertificateName = string.IsNullOrWhiteSpace(cert.CertificateName) ? null : cert.CertificateName.Trim(),
-                    CertificateUrl = cert.CertificateUrl.Trim(),
-                    IssuedBy = cert.IssuedBy,
-                    IssuedDate = cert.IssuedDate,
-                    ExpiryDate = cert.ExpiryDate,
-                    VerificationStatus = "PENDING",
                     CreatedAt = now
-                });
+                };
+                await _certificates.AddAsync(certRow);
             }
+
+            certRow.CoachId = user.UserId;
+            certRow.CertificateName = input.CertificateName;
+            certRow.CertificateUrl = input.CertificateUrl;
+            certRow.IssuedBy = input.IssuedBy;
+            certRow.IssuedDate = input.IssuedDate;
+            certRow.ExpiryDate = input.ExpiryDate;
+            certRow.VerificationStatus = "PENDING";
+            certRow.RejectedReason = null;
+            certRow.VerifiedBy = null;
+            certRow.VerifiedAt = null;
         }
-        else if (!string.IsNullOrWhiteSpace(request.CertificateUrl))
+        if (existingCertRows.Count > certificateInputs.Count)
         {
-            await _certificates.AddAsync(new CoachCertificate
-            {
-                CertificateId = Guid.NewGuid(),
-                CoachId = user.UserId,
-                CertificateName = "Primary Certificate",
-                CertificateUrl = request.CertificateUrl.Trim(),
-                VerificationStatus = "PENDING",
-                CreatedAt = now
-            });
+            _certificates.RemoveRange(existingCertRows.Skip(certificateInputs.Count));
         }
 
         var existingAgreement = await _agreements.FindByUserAndTermAsync(user.UserId, term.TermId);
@@ -756,7 +844,12 @@ public class AuthService : IAuthService
                     if (approval == "PENDING")
                         return ApiResponseDto<AuthResponseDto>.Fail("Your account application is currently under credential verification. Please check back later.");
                     if (approval == "REJECTED")
-                        return ApiResponseDto<AuthResponseDto>.Fail("Your coach application has been rejected. Please check your email for details and resubmission instructions.");
+                    {
+                        var canReregister = CoachConstants.CanReregisterAfterRejection(profile?.ApprovalStatus);
+                        return ApiResponseDto<AuthResponseDto>.Fail(canReregister
+                            ? "Your coach application has been rejected. You can register again with the same email to submit a new application."
+                            : "Your coach application has been rejected. Please check your email for details and resubmission instructions.");
+                    }
                 }
 
                 return ApiResponseDto<AuthResponseDto>.Fail("This account has been locked. Please contact an administrator.");

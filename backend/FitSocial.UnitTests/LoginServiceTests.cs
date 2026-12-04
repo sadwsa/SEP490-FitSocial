@@ -79,7 +79,10 @@ public class LoginServiceTests
                     ExpectedMessage = CsvTestHelper.Get(row, index, "ExpectedMessage"),
                     Result_CoachUpgradesNull = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Result_CoachUpgradesNull")),
                     Result_LatestUpgradeStatus = CsvTestHelper.Get(row, index, "Result_LatestUpgradeStatus"),
-                    Result_SessionUserPresent = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Result_SessionUserPresent"))
+                    Expected_Blocked = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Expected_Blocked")),
+                    Expected_AppealTokenPresent = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Expected_AppealTokenPresent")),
+                    Expected_AppealWindowExpired = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Expected_AppealWindowExpired")),
+                    Result_UpdatedAtDaysAgo = int.TryParse(CsvTestHelper.Get(row, index, "Result_UpdatedAtDaysAgo"), out var daysAgo) ? daysAgo : 0
                 });
             }
             return data;
@@ -124,6 +127,7 @@ public class LoginServiceTests
         _passwordHasher.Setup(p => p.VerifyPassword(It.IsAny<string>(), It.IsAny<string>())).Returns(tc.Result_PasswordCorrect);
         _tokenService.Setup(t => t.CreateSessionAsync(It.IsAny<User>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
                      .ReturnsAsync(new AuthResponseDto());
+        _appealService.Setup(a => a.GenerateAppealToken(It.IsAny<User>())).Returns("appeal-token");
         _unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
         User? user = null;
@@ -137,6 +141,10 @@ public class LoginServiceTests
                 RoleCode = tc.Result_UserRole == "NULL" ? null : tc.Result_UserRole,
                 IsLocked = tc.Result_IsLocked,
                 WarningCount = tc.Result_WarningCount,
+                // The appeal deadline is derived from UpdatedAt (AppealService.GetLockedAtUtc).
+                UpdatedAt = tc.Result_UpdatedAtDaysAgo > 0
+                    ? DateTime.UtcNow.AddDays(-tc.Result_UpdatedAtDaysAgo)
+                    : null,
                 FullName = "Test User"
             };
         }
@@ -188,8 +196,30 @@ public class LoginServiceTests
         var sut = CreateSut(tc.Result_CoachUpgradesNull ? null : _coachUpgrades.Object);
         var result = await sut.LoginAsync(request);
 
-        Assert.True(result.Success == tc.ExpectedSuccess && result.Message == tc.ExpectedMessage,
-            $"{tc.UtcId} ({tc.Type}): expected Success={tc.ExpectedSuccess}, Message=\"{tc.ExpectedMessage}\" but got Success={result.Success}, Message=\"{result.Message}\"");
+        var caseInfo = $"{tc.UtcId} ({tc.Type})";
+        Assert.True(result.Success == tc.ExpectedSuccess,
+            $"{caseInfo}: expected Success={tc.ExpectedSuccess} but got {result.Success}");
+        Assert.True(result.Message == tc.ExpectedMessage,
+            $"{caseInfo}: expected Message=\"{tc.ExpectedMessage}\" but got \"{result.Message}\"");
+
+        // A session must only be created for a successful login.
+        _tokenService.Verify(
+            t => t.CreateSessionAsync(It.IsAny<User>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            tc.ExpectedSuccess ? Times.Once() : Times.Never());
+
+        if (tc.Expected_Blocked)
+        {
+            Assert.NotNull(result.Data);
+            Assert.True(result.Data!.IsBlockedDueToReports);
+            Assert.Equal(tc.Result_WarningCount, result.Data.WarningCount);
+            Assert.Equal(tc.Expected_AppealWindowExpired, result.Data.IsAppealWindowExpired);
+            Assert.Equal(tc.Expected_AppealTokenPresent, !string.IsNullOrWhiteSpace(result.Data.AppealToken));
+            Assert.False(result.Success);
+        }
+        else if (!result.Success)
+        {
+            Assert.Null(result.Data);
+        }
     }
     public class LoginTestCase
     {
@@ -208,7 +238,10 @@ public class LoginServiceTests
         public string Result_CoachApproval { get; set; } = string.Empty;
         public bool Result_CoachUpgradesNull { get; set; }
         public string Result_LatestUpgradeStatus { get; set; } = string.Empty;
-        public bool Result_SessionUserPresent { get; set; }
+        public bool Expected_Blocked { get; set; }
+        public bool Expected_AppealTokenPresent { get; set; }
+        public bool Expected_AppealWindowExpired { get; set; }
+        public int Result_UpdatedAtDaysAgo { get; set; }
         public bool ExpectedSuccess { get; set; }
         public string ExpectedMessage { get; set; } = string.Empty;
 

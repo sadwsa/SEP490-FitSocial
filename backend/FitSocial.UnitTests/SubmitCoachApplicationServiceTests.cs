@@ -98,7 +98,9 @@ public class SubmitCoachApplicationServiceTests
                     Result_AgreementExists = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Result_AgreementExists")),
                     Result_SaveChangesThrows = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Result_SaveChangesThrows")),
                     ExpectedSuccess = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "ExpectedSuccess")),
-                    ExpectedMessage = CsvTestHelper.Get(row, index, "ExpectedMessage")
+                    ExpectedMessage = CsvTestHelper.Get(row, index, "ExpectedMessage"),
+                    Result_ExistingApprovalStatus = CsvTestHelper.Get(row, index, "Result_ExistingApprovalStatus"),
+                    Expected_ReusedUser = CsvTestHelper.ParseBool(CsvTestHelper.Get(row, index, "Expected_ReusedUser"))
                 });
             }
             return data;
@@ -152,6 +154,15 @@ public class SubmitCoachApplicationServiceTests
         _ekycs.Setup(e => e.AddAsync(It.IsAny<CoachEkycVerification>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
         _certificates.Setup(c => c.AddAsync(It.IsAny<CoachCertificate>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
         _agreements.Setup(a => a.AddAsync(It.IsAny<UserAgreement>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+        // Re-registration overwrites the previous eKYC/certificate rows.
+        if (tc.Expected_ReusedUser)
+        {
+            _ekycs.Setup(e => e.ListByCoachIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<CoachEkycVerification>());
+            _certificates.Setup(c => c.ListByCoachIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<CoachCertificate>());
+        }
         _encryptionService.Setup(e => e.Encrypt(It.IsAny<string>(), It.IsAny<bool>())).Returns(new byte[] { 1, 2, 3 });
 
         var expectedNormalizedEmail = tc.Email.Trim().ToLower();
@@ -164,6 +175,17 @@ public class SubmitCoachApplicationServiceTests
                 Email = expectedNormalizedEmail,
                 IsLocked = tc.Result_ExistingIsLocked
             };
+        }
+
+        if (existingUser != null && !string.IsNullOrWhiteSpace(tc.Result_ExistingApprovalStatus)
+            && !string.Equals(tc.Result_ExistingApprovalStatus, "EMPTY", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(tc.Result_ExistingApprovalStatus, "NULL", StringComparison.OrdinalIgnoreCase))
+        {
+            var expectedUserId = existingUser.UserId;
+            var approvalStatus = tc.Result_ExistingApprovalStatus;
+            _coachProfiles.Setup(p => p.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .Returns((Guid id, CancellationToken ct) => Task.FromResult<CoachProfile?>(
+                    id == expectedUserId ? new CoachProfile { CoachId = id, ApprovalStatus = approvalStatus } : null));
         }
 
         _users.Setup(u => u.FindByEmailAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -311,12 +333,19 @@ public class SubmitCoachApplicationServiceTests
         var result = await sut.RegisterCoachAsync(request, "127.0.0.1");
 
         Assert.NotNull(result);
-        Assert.Equal(tc.ExpectedSuccess, result!.Success);
+        Assert.True(result!.Success == tc.ExpectedSuccess,
+            $"{tc.UtcId}: expected Success={tc.ExpectedSuccess}, existing={tc.Result_ExistingUser}, locked={tc.Result_ExistingIsLocked}, approval={tc.Result_ExistingApprovalStatus}, reused={tc.Expected_ReusedUser}, actual message=\"{result.Message}\"");
         Assert.Equal(tc.ExpectedMessage, result.Message);
         if (tc.ExpectedSuccess)
         {
             Assert.NotNull(result.Data);
             Assert.IsType<User>(result.Data);
+            _users.Verify(u => u.AddAsync(It.IsAny<User>(), It.IsAny<CancellationToken>()),
+                tc.Expected_ReusedUser ? Times.Never() : Times.Once());
+            if (tc.Expected_ReusedUser)
+            {
+                Assert.Equal(existingUser!.UserId, result.Data!.UserId);
+            }
         }
         else
         {
@@ -369,6 +398,8 @@ public class SubmitCoachApplicationServiceTests
         public bool Result_IdCardExists { get; set; }
         public bool Result_AgreementExists { get; set; }
         public bool Result_SaveChangesThrows { get; set; }
+        public string Result_ExistingApprovalStatus { get; set; } = string.Empty;
+        public bool Expected_ReusedUser { get; set; }
         public bool ExpectedSuccess { get; set; }
         public string ExpectedMessage { get; set; } = string.Empty;
         public override string ToString() => UtcId;

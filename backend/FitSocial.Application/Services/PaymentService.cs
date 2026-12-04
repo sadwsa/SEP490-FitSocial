@@ -26,6 +26,7 @@ public class PaymentService : IPaymentService
     private readonly ITokenService _tokenService;
     private readonly IPaymentGateway _paymentGateway;
     private readonly IAuthService _authService;
+    private readonly ICoachProfileRepository? _coachProfiles;
 
     public PaymentService(
         IUserRepository users,
@@ -40,7 +41,8 @@ public class PaymentService : IPaymentService
         ITrainingPackageRepository? packages = null,
         ICartRepository? carts = null,
         ITrainingPlanRepository? trainingPlans = null,
-        INotificationRepository? notifications = null)
+        INotificationRepository? notifications = null,
+        ICoachProfileRepository? coachProfiles = null)
     {
         _users = users;
         _plans = plans;
@@ -55,6 +57,7 @@ public class PaymentService : IPaymentService
         _carts = carts!;
         _trainingPlans = trainingPlans!;
         _notifications = notifications!;
+        _coachProfiles = coachProfiles;
     }
 
     private Guid? ResolvePlanId(RegisterCoachRequestDto request)
@@ -68,7 +71,15 @@ public class PaymentService : IPaymentService
 
         if (await _users.ExistsByEmailAsync(normalizedEmail))
         {
-            return ApiResponseDto<CoachActivationPreviewDto>.Fail("This email is already in use.");
+            var existingUser = await _users.FindByEmailAsync(normalizedEmail);
+            var profile = existingUser == null || _coachProfiles == null
+                ? null
+                : await _coachProfiles.GetByIdAsync(existingUser.UserId);
+            if (profile == null ||
+                !CoachConstants.CanReregisterAfterRejection(profile.ApprovalStatus))
+            {
+                return ApiResponseDto<CoachActivationPreviewDto>.Fail("This email is already in use.");
+            }
         }
 
         var planId = ResolvePlanId(request);

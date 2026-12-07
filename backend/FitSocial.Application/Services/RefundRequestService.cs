@@ -96,15 +96,16 @@ public class RefundRequestService : IRefundRequestService
 
     /// <summary>
     /// Core engine implementing the 3-case Refund Policy:
-    /// - Case 1: Within 7 days, 0 completed/no-show sessions AND training plan not sent -> 100% Trainee refund, 0 Coach payout.
-    /// - Case 2: Within 7 days, 1-2 sessions attended OR coach created/drafted curriculum -> Deduct coach effort, Trainee gets remainder.
-    /// - Case 3: Mid-term / Coach late schedule (rules require plan at least 2 days before session) -> Pro-rata for unperformed sessions.
+    /// - Case 1: Within 7 days, 0 completed/no-show sessions AND training schedule not sent (published/active) -> 100% Trainee refund, 0 Coach payout.
+    /// - Case 2: Within 7 days, at least 1 session completed OR coach sent the training schedule -> Deduct completed sessions (or strictly 1 session effort if 0 completed), Trainee gets remainder.
+    /// - Case 3: Mid-term / Coach late schedule (2-day advance rule) -> Pro-rata for unperformed sessions.
     /// </summary>
     public async Task<RefundPolicyCalculationDto> EvaluateRefundPolicyCoreAsync(
         Order order,
         string? reason = null,
         Guid? preferredBankAccountId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTime? asOfUtc = null)
     {
         var firstDetail = order.OrderDetails?.FirstOrDefault();
         var package = firstDetail?.Package;
@@ -167,13 +168,17 @@ public class RefundRequestService : IRefundRequestService
 
         bool isPlanCreated = isPlanSent || (plan != null && plan.TrainingPlanExercises != null && plan.TrainingPlanExercises.Any());
 
-        // 4. Check 7-day policy window
-        var purchaseTime = order.Payments?.FirstOrDefault(p =>
-                               p.Status == PaymentConstants.PaymentStatusSuccess
-                               || p.Status == PaymentConstants.OrderStatusPaid
-                               || p.Status == PaymentConstants.OrderStatusCompleted)?.ProcessedAt
-                           ?? order.CreatedAt ?? DateTime.UtcNow;
-        var daysSincePurchase = (DateTime.UtcNow - purchaseTime).TotalDays;
+        // 4. Check 7-day policy window (anchored to asOfUtc when evaluating an existing request)
+        var referenceTime = asOfUtc.HasValue
+            ? DateTime.SpecifyKind(asOfUtc.Value, DateTimeKind.Utc)
+            : DateTime.UtcNow;
+        var rawPurchaseTime = order.Payments?.FirstOrDefault(p =>
+                                  p.Status == PaymentConstants.PaymentStatusSuccess
+                                  || p.Status == PaymentConstants.OrderStatusPaid
+                                  || p.Status == PaymentConstants.OrderStatusCompleted)?.ProcessedAt
+                              ?? order.CreatedAt ?? referenceTime;
+        var purchaseTime = DateTime.SpecifyKind(rawPurchaseTime, DateTimeKind.Utc);
+        var daysSincePurchase = (referenceTime - purchaseTime).TotalDays;
         bool isWithin7Days = daysSincePurchase <= 7.0;
 
         // 5. Check late schedule violation flag
@@ -193,40 +198,25 @@ public class RefundRequestService : IRefundRequestService
                                        reasonLower.Contains("vi phạm lịch");
 
         decimal unitPrice = totalSessions > 0 ? Math.Round(totalAmount / totalSessions, 0) : totalAmount;
+        bool isEligible = true;
+        string? ineligibleReason = null;
         string refundCase;
         string caseTitle;
         string caseDescription;
         decimal traineeRefund;
         decimal coachPayout;
 
-        if (isWithin7Days && completedSessions == 0 && !isPlanSent)
+        if (unperformedSessions <= 0)
         {
-            // Case 1: Within the first 7 days, no sessions attended AND no training plan sent
-            refundCase = "CASE_1";
-            caseTitle = "Case 1: Within first 7 days, no sessions attended & no training plan sent";
-            caseDescription = "The system automatically calculates a 100% tuition refund for the trainee. The coach receives no payout as no sessions were held and no training plan was submitted.";
-            traineeRefund = totalAmount;
-            coachPayout = 0;
+            isEligible = false;
+            ineligibleReason = "The package has already completed all sessions and is no longer eligible for refund.";
+            refundCase = "INELIGIBLE";
+            caseTitle = "Ineligible: All sessions have been completed";
+            caseDescription = "All sessions in this training package have been completed. No refundable balance remains.";
+            traineeRefund = 0;
+            coachPayout = totalAmount;
         }
-        else if (isWithin7Days && (completedSessions > 0 || isPlanCreated))
-        {
-            // Case 2: Within the first 7 days, 1-2 sessions attended OR coach drafted training plan
-            refundCase = "CASE_2";
-            caseTitle = "Case 2: Within first 7 days, 1-2 sessions attended or coach drafted training plan";
-            caseDescription = "Deducts coach effort compensation (completed sessions or curriculum design effort). The remaining balance is refunded to the trainee.";
-
-            if (completedSessions > 0)
-            {
-                coachPayout = Math.Min(totalAmount, unitPrice * completedSessions);
-            }
-            else
-            {
-                // Coach drafted training plan but trainee hasn't attended any session -> compensate 1 session effort
-                coachPayout = Math.Min(totalAmount, unitPrice * 1);
-            }
-            traineeRefund = Math.Max(0, totalAmount - coachPayout);
-        }
-        else
+        else if (isLateScheduleViolation)
         {
             // Case 3: Mid-term violation / Coach late with training schedule (2-day advance rule)
             refundCase = "CASE_3";
@@ -235,6 +225,50 @@ public class RefundRequestService : IRefundRequestService
 
             traineeRefund = Math.Min(totalAmount, Math.Round(unitPrice * unperformedSessions, 0));
             coachPayout = Math.Min(totalAmount - traineeRefund, Math.Round(unitPrice * completedSessions, 0));
+
+            if (traineeRefund <= 0)
+            {
+                isEligible = false;
+                ineligibleReason = "No refundable balance remains under Case 3.";
+            }
+        }
+        else if (isWithin7Days && completedSessions == 0 && !isPlanSent)
+        {
+            // Case 1: Within the first 7 days, no sessions completed AND no training schedule sent
+            refundCase = "CASE_1";
+            caseTitle = "Case 1: Within first 7 days, no sessions completed & no training schedule sent";
+            caseDescription = "The system automatically calculates a 100% tuition refund for the trainee. The coach receives no payout as no sessions were completed and no training schedule was sent.";
+            traineeRefund = totalAmount;
+            coachPayout = 0;
+        }
+        else if (isWithin7Days && (completedSessions >= 1 || isPlanSent))
+        {
+            // Case 2: Within the first 7 days, at least 1 session completed OR coach sent the training schedule
+            // If 0 sessions completed after coach sent schedule (even a full schedule), strictly 1 single session is paid to coach.
+            refundCase = "CASE_2";
+            caseTitle = "Case 2: Within first 7 days, at least 1 session completed or training schedule sent";
+            caseDescription = "Deducts coach effort compensation (completed sessions, or strictly 1 session if 0 sessions were completed after the coach sent the schedule, regardless of how many sessions were scheduled). The remaining balance is refunded to the trainee.";
+
+            int billableCoachSessions = completedSessions >= 1 ? completedSessions : 1;
+            coachPayout = Math.Min(totalAmount, unitPrice * billableCoachSessions);
+            traineeRefund = Math.Max(0, totalAmount - coachPayout);
+
+            if (traineeRefund <= 0)
+            {
+                isEligible = false;
+                ineligibleReason = "No refundable balance remains after deducting coach effort under Case 2.";
+            }
+        }
+        else
+        {
+            // Past 7-day window without a coach late-schedule violation
+            isEligible = false;
+            ineligibleReason = "The refund request period has expired (refunds are only permitted within 7 days of purchase or for mid-term coach schedule violations).";
+            refundCase = "INELIGIBLE";
+            caseTitle = "Ineligible: Past 7-day refund period";
+            caseDescription = "The 7-day refund period has expired and no coach late-schedule violation was claimed.";
+            traineeRefund = 0;
+            coachPayout = totalAmount;
         }
 
         // Payout Bank Account Target lookup
@@ -265,6 +299,8 @@ public class RefundRequestService : IRefundRequestService
 
         return new RefundPolicyCalculationDto
         {
+            IsEligible = isEligible,
+            IneligibleReason = ineligibleReason,
             RefundCase = refundCase,
             CaseTitle = caseTitle,
             CaseDescription = caseDescription,
@@ -344,21 +380,13 @@ public class RefundRequestService : IRefundRequestService
         // Evaluate 3-case policy breakdown
         var calc = await EvaluateRefundPolicyCoreAsync(order, dto.Reason, dto.BankAccountId, cancellationToken);
 
-        if (!calc.IsWithin7Days)
+        if (!calc.IsEligible)
         {
-            if (calc.UnperformedSessions <= 0)
-            {
-                throw new BusinessException("The package has already completed all sessions and is no longer eligible for refund.");
-            }
-
-            if (!calc.IsLateScheduleViolation)
-            {
-                throw new BusinessException("The refund request period has expired (refunds are only permitted within 7 days of purchase or for mid-term coach schedule violations).");
-            }
+            throw new BusinessException(calc.IneligibleReason ?? "This order is not eligible for refund under the refund policy.");
         }
 
-        // Coach late schedule violation requires proof (image evidence)
-        if (calc.IsLateScheduleViolation)
+        // Coach late schedule violation (Case 3) requires proof (image evidence)
+        if (calc.IsLateScheduleViolation || calc.RefundCase == "CASE_3")
         {
             if (dto.EvidenceUrls == null || !dto.EvidenceUrls.Any(u => !string.IsNullOrWhiteSpace(u)))
             {
@@ -420,8 +448,8 @@ public class RefundRequestService : IRefundRequestService
                                || p.Status == PaymentConstants.OrderStatusCompleted)?.ProcessedAt
                            ?? order.CreatedAt ?? now;
 
-        // Auto-calculated refund amount adhering strictly to policy cases
-        var snapshotPaidAmount = calc.TraineeRefundAmount > 0 ? calc.TraineeRefundAmount : (order.TotalAmount ?? order.OrderDetails.FirstOrDefault()?.PackagePrice ?? 0);
+        // Auto-calculated refund amount adhering strictly to the 3-case policy
+        var snapshotPaidAmount = calc.TraineeRefundAmount;
 
         var policySnapshotNote = $"[Policy: {calc.RefundCase} | Sessions: {calc.CompletedSessions}/{calc.TotalSessions} | Trainee Refund: {calc.TraineeRefundAmount:N0} VND | Coach Payout: {calc.CoachPayoutAmount:N0} VND{(calc.TargetBankName != null ? $" | Bank: {calc.TargetBankName} - {calc.TargetAccountName} ({calc.TargetAccountNumberMasked})" : "")}]";
 
@@ -730,19 +758,38 @@ public class RefundRequestService : IRefundRequestService
                 throw new BusinessException("This payment has already been refunded.");
             }
 
-            // Evaluate policy to determine refund breakdown
-            var calc = await EvaluateRefundPolicyCoreAsync(order, item.Reason, dto?.BankAccountId, cancellationToken);
+            // Evaluate 3-case policy at the time the request was submitted
+            var calc = await EvaluateRefundPolicyCoreAsync(
+                order,
+                item.Reason,
+                dto?.BankAccountId,
+                cancellationToken,
+                asOfUtc: item.RequestedAt ?? item.CreatedAt);
 
-            // Financial snapshot amount: Stored at transaction time or policy calculated
             var snapshotAmount = item.RequestedAmount ?? order.TotalAmount ?? 0;
-            var approvedAmount = dto?.ApprovedAmount is > 0
-                ? dto.ApprovedAmount.Value
-                : (calc.TraineeRefundAmount > 0 ? calc.TraineeRefundAmount : snapshotAmount);
+            var maxOrderAmount = order.TotalAmount ?? snapshotAmount;
 
-            if (approvedAmount > (order.TotalAmount ?? snapshotAmount))
+            if (dto?.ApprovedAmount is > 0 && dto.ApprovedAmount.Value > maxOrderAmount)
             {
-                throw new ValidationException($"Approved amount ({approvedAmount:N0} VND) cannot exceed the original paid amount ({order.TotalAmount:N0} VND).");
+                throw new ValidationException($"Approved amount ({dto.ApprovedAmount.Value:N0} VND) cannot exceed the original paid amount ({order.TotalAmount:N0} VND).");
             }
+
+            if (!calc.IsEligible || calc.TraineeRefundAmount <= 0)
+            {
+                throw new BusinessException(calc.IneligibleReason ?? "This refund request does not qualify under the 3-case refund policy and cannot be approved. Please reject it instead.");
+            }
+
+            if (calc.RefundCase == "CASE_3" && ParseEvidenceUrls(item.EvidenceUrls).Count == 0)
+            {
+                throw new BusinessException("Case 3 (coach late schedule) requires image evidence before approval. Please reject this request if no valid evidence was provided.");
+            }
+
+            if (dto?.ApprovedAmount is > 0 && dto.ApprovedAmount.Value != calc.TraineeRefundAmount)
+            {
+                throw new ValidationException($"Approved amount ({dto.ApprovedAmount.Value:N0} VND) does not match the 3-case refund policy calculation ({calc.TraineeRefundAmount:N0} VND for {calc.RefundCase}).");
+            }
+
+            var approvedAmount = calc.TraineeRefundAmount;
 
             // Payout Bank Account for Trainee
             CoachBankAccount? bank = null;
@@ -1570,12 +1617,19 @@ public class RefundRequestService : IRefundRequestService
             throw new NotFoundException("Associated order not found.");
         }
 
-        var calc = await EvaluateRefundPolicyCoreAsync(order, item.Reason, null, cancellationToken);
+        var calc = await EvaluateRefundPolicyCoreAsync(
+            order,
+            item.Reason,
+            null,
+            cancellationToken,
+            asOfUtc: item.RequestedAt ?? item.CreatedAt);
         return ApiResponseDto<RefundPolicyCalculationDto>.Ok(calc, "Refund policy calculation completed.");
     }
 
     private static void ApplyPolicyToDto(RefundRequestDto dto, RefundPolicyCalculationDto calc)
     {
+        dto.IsEligible = calc.IsEligible;
+        dto.IneligibleReason = calc.IneligibleReason;
         dto.RefundCase = calc.RefundCase;
         dto.RefundCaseTitle = calc.CaseTitle;
         dto.RefundCaseDescription = calc.CaseDescription;
@@ -1601,23 +1655,25 @@ public class RefundRequestService : IRefundRequestService
         try
         {
             var status = r.Status?.Trim().ToUpperInvariant();
-            if (status == "APPROVED")
-            {
-                dto.TraineeRefundAmount = r.ApprovedAmount ?? r.RequestedAmount;
-                dto.RefundCase = "CASE_1";
-                return;
-            }
-            if (status == "REJECTED")
-            {
-                dto.TraineeRefundAmount = 0;
-                return;
-            }
-
             var order = r.Order ?? await _orderRepository.GetOrderByIdWithDetailsAsync(r.OrderId, ct);
             if (order != null)
             {
-                var calc = await EvaluateRefundPolicyCoreAsync(order, r.Reason, null, ct);
+                var calc = await EvaluateRefundPolicyCoreAsync(
+                    order,
+                    r.Reason,
+                    null,
+                    ct,
+                    asOfUtc: r.RequestedAt ?? r.CreatedAt);
                 ApplyPolicyToDto(dto, calc);
+            }
+
+            if (status == "APPROVED")
+            {
+                dto.TraineeRefundAmount = r.ApprovedAmount ?? dto.TraineeRefundAmount ?? r.RequestedAmount;
+            }
+            else if (status == "REJECTED")
+            {
+                dto.TraineeRefundAmount = 0;
             }
         }
         catch

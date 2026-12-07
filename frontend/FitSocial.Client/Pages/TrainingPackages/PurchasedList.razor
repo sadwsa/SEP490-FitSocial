@@ -954,8 +954,14 @@
                             </span>
                         </div>
                         <p class="text-[11px] text-gray-500 italic mt-1 leading-relaxed bg-white/60 p-2.5 rounded-lg border border-gray-100">
-                            ℹ️ @refundPolicyPreview.CaseDescription
+                            ℹ️ @(!string.IsNullOrWhiteSpace(refundPolicyPreview.CaseTitle) ? $"{refundPolicyPreview.CaseTitle} — " : "")@refundPolicyPreview.CaseDescription
                         </p>
+                        @if (!refundPolicyPreview.IsEligible || refundPolicyPreview.TraineeRefundAmount <= 0)
+                        {
+                            <div class="text-xs text-rose-700 bg-rose-50 p-2.5 rounded-lg border border-rose-200 font-medium">
+                                ⚠️ @(refundPolicyPreview.IneligibleReason ?? "This package is not eligible for refund under the 3-case policy.")
+                            </div>
+                        }
                     </div>
                 }
                 else if (!string.IsNullOrWhiteSpace(policyPreviewError))
@@ -987,7 +993,7 @@
                 <button type="button" @onclick="CloseRefundModal" disabled="@isSubmittingRefund" class="px-4 py-2.5 text-xs font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-xl transition cursor-pointer">
                     Cancel
                 </button>
-                <button type="button" @onclick="SubmitRefundRequestAsync" disabled="@(isSubmittingRefund || (refundCaseChoice == "COACH_LATE" && !refundEvidenceUrls.Any()))" class="px-5 py-2.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition cursor-pointer shadow-xs flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
+                <button type="button" @onclick="SubmitRefundRequestAsync" disabled="@(isSubmittingRefund || isCalculatingPolicy || (refundPolicyPreview != null && (!refundPolicyPreview.IsEligible || refundPolicyPreview.TraineeRefundAmount <= 0)) || (refundCaseChoice == "COACH_LATE" && !refundEvidenceUrls.Any()))" class="px-5 py-2.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition cursor-pointer shadow-xs flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
                     @if (isSubmittingRefund)
                     {
                         <div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>

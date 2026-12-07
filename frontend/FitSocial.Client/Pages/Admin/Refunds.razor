@@ -14,11 +14,11 @@
         <div class="header-container">
             <div>
                 <h2 class="view-title">Refund Requests</h2>
-                <p class="view-sub">Review and process trainee refund requests within the 7-day purchase policy</p>
+                <p class="view-sub">Review and process trainee refund requests under the 3-case refund policy (7-day window &amp; mid-term coach schedule violation)</p>
             </div>
-            <div class="header-policy-badge" title="7-day refund policy enforced">
+            <div class="header-policy-badge" title="Case 1: <=7 days, 0 completed & no schedule sent (100%). Case 2: <=7 days, >=1 completed or schedule sent (deduct completed or 1 session). Case 3: Coach late schedule violation (pro-rata).">
                 <AppIcon Name="shield" />
-                <span>7-Day Policy Active</span>
+                <span>3-Case Policy Active</span>
             </div>
         </div>
 
@@ -334,7 +334,26 @@
                                 <p class="policy-desc">@selectedRefund.RefundCaseDescription</p>
                             }
 
+                            @if (selectedRefund.IsEligible == false)
+                            {
+                                <div class="bank-warning-alert mt-2 mb-2">
+                                    ⚠️ <strong>Not Eligible for Approval:</strong> @(selectedRefund.IneligibleReason ?? "This request does not qualify under the 3-case refund policy.")
+                                </div>
+                            }
+
                             <div class="detail-grid mt-2">
+                                <div class="detail-item">
+                                    <span class="detail-label">Within 7-Day Window</span>
+                                    <span class="detail-value font-bold">@(selectedRefund.IsWithin7Days == true ? "Yes (≤ 7 days)" : "No (> 7 days)")</span>
+                                </div>
+                                <div class="detail-item">
+                                    <span class="detail-label">Training Schedule Sent</span>
+                                    <span class="detail-value font-bold">@(selectedRefund.IsPlanSent == true ? "Yes (Published/Active)" : "No")</span>
+                                </div>
+                                <div class="detail-item">
+                                    <span class="detail-label">Coach Late Schedule Claim</span>
+                                    <span class="detail-value font-bold">@(selectedRefund.IsLateScheduleViolation == true ? "Yes (Case 3)" : "No")</span>
+                                </div>
                                 <div class="detail-item">
                                     <span class="detail-label">Total Sessions</span>
                                     <span class="detail-value font-bold">@(selectedRefund.TotalSessions ?? 0) sessions</span>
@@ -585,6 +604,13 @@
                             </div>
                         </div>
 
+                        @if (selectedRefund.IsEligible == false || (selectedRefund.TraineeRefundAmount ?? 0) <= 0)
+                        {
+                            <div class="bank-warning-alert mt-3">
+                                ⚠️ <strong>Cannot Approve:</strong> @(selectedRefund.IneligibleReason ?? "This request does not qualify for refund under the 3-case policy (0 VND refundable). Please reject this request instead.")
+                            </div>
+                        }
+
                         <!-- Payout bank target preview in modal -->
                         <div class="target-bank-modal-card mt-3">
                             <div class="target-bank-header">
@@ -619,7 +645,7 @@
                         <button type="button" class="modal-btn modal-btn-cancel" @onclick="CloseModals" disabled="@isProcessing">
                             Cancel
                         </button>
-                        <button type="button" class="modal-btn modal-btn-approve" @onclick="ExecuteApproveAsync" disabled="@(isProcessing || (!selectedRefund.BankAccountId.HasValue && string.IsNullOrWhiteSpace(selectedRefund.MaskedAccountNumber)))">
+                        <button type="button" class="modal-btn modal-btn-approve" @onclick="ExecuteApproveAsync" disabled="@(isProcessing || selectedRefund.IsEligible == false || (selectedRefund.TraineeRefundAmount ?? 0) <= 0 || (!selectedRefund.BankAccountId.HasValue && string.IsNullOrWhiteSpace(selectedRefund.MaskedAccountNumber)))">
                             @if (isProcessing)
                             {
                                 <span>Processing & Disbursing...</span>
@@ -927,7 +953,7 @@
         failedEvidenceIndices.Clear();
         CloseLightbox();
         isDetailModalOpen = true;
-        if (selectedRefund.TraineeRefundAmount == null)
+        if (selectedRefund.TraineeRefundAmount == null || string.Equals(selectedRefund.Status, "PENDING", StringComparison.OrdinalIgnoreCase) || string.Equals(selectedRefund.Status, "IN_REVIEW", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -950,21 +976,18 @@
         selectedRefund = item;
         approvalNote = "";
         isApproveModalOpen = true;
-        if (selectedRefund.TraineeRefundAmount == null)
+        try
         {
-            try
+            var polResp = await RefundService.CalculatePolicyForRefundRequestAsync(item.RefundRequestId);
+            if (polResp.Success && polResp.Data != null)
             {
-                var polResp = await RefundService.CalculatePolicyForRefundRequestAsync(item.RefundRequestId);
-                if (polResp.Success && polResp.Data != null)
-                {
-                    ApplyPolicyCalculation(selectedRefund, polResp.Data);
-                    StateHasChanged();
-                }
+                ApplyPolicyCalculation(selectedRefund, polResp.Data);
+                StateHasChanged();
             }
-            catch
-            {
-                // Non-fatal
-            }
+        }
+        catch
+        {
+            // Non-fatal
         }
     }
 
@@ -1081,7 +1104,8 @@
         {
             var req = new ApproveRefundRequest
             {
-                ApprovedAmount = selectedRefund.TraineeRefundAmount ?? selectedRefund.RequestedAmount,
+                // Let the backend strictly enforce the 3-case policy calculation at approval time
+                ApprovedAmount = null,
                 BankAccountId = selectedRefund.BankAccountId,
                 StaffNote = string.IsNullOrWhiteSpace(approvalNote) ? null : approvalNote.Trim()
             };
@@ -1204,6 +1228,8 @@
 
     private static void ApplyPolicyCalculation(RefundRequestItem item, RefundPolicyCalculation calc)
     {
+        item.IsEligible = calc.IsEligible;
+        item.IneligibleReason = calc.IneligibleReason;
         item.RefundCase = calc.RefundCase;
         item.RefundCaseTitle = calc.CaseTitle;
         item.RefundCaseDescription = calc.CaseDescription;
@@ -1231,6 +1257,7 @@
             "CASE_1" => "case-1",
             "CASE_2" => "case-2",
             "CASE_3" => "case-3",
+            "INELIGIBLE" => "case-ineligible",
             _ => "case-1"
         };
     }

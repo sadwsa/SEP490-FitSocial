@@ -67,7 +67,9 @@ public class ProcessRefundRequestDto
 
 public class RefundPolicyCalculationDto
 {
-    public string RefundCase { get; set; } = string.Empty; // CASE_1, CASE_2, CASE_3
+    public bool IsEligible { get; set; } = true;
+    public string? IneligibleReason { get; set; }
+    public string RefundCase { get; set; } = string.Empty; // CASE_1, CASE_2, CASE_3, INELIGIBLE
     public string CaseTitle { get; set; } = string.Empty;
     public string CaseDescription { get; set; } = string.Empty;
     public bool IsWithin7Days { get; set; }
@@ -121,7 +123,9 @@ public class RefundRequestDto
     public string? Status { get; set; } // PENDING, APPROVED, REJECTED
 
     // Policy Calculation Snapshot
-    public string? RefundCase { get; set; } // CASE_1, CASE_2, CASE_3
+    public bool? IsEligible { get; set; }
+    public string? IneligibleReason { get; set; }
+    public string? RefundCase { get; set; } // CASE_1, CASE_2, CASE_3, INELIGIBLE
     public string? RefundCaseTitle { get; set; }
     public string? RefundCaseDescription { get; set; }
     public int? TotalSessions { get; set; }

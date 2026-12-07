@@ -98,7 +98,7 @@ public class RefundRequestService : IRefundRequestService
     /// Core engine implementing the 3-case Refund Policy:
     /// - Case 1: Within 7 days, 0 completed/no-show sessions AND training schedule not sent (published/active) -> 100% Trainee refund, 0 Coach payout.
     /// - Case 2: Within 7 days, at least 1 session completed OR coach sent the training schedule -> Deduct completed sessions (or strictly 1 session effort if 0 completed), Trainee gets remainder.
-    /// - Case 3: Mid-term / Coach late schedule (2-day advance rule) -> Pro-rata for unperformed sessions.
+    /// - Case 3: Coach late with training schedule (anytime, image evidence required) -> Pro-rata for unperformed sessions.
     /// </summary>
     public async Task<RefundPolicyCalculationDto> EvaluateRefundPolicyCoreAsync(
         Order order,
@@ -218,10 +218,10 @@ public class RefundRequestService : IRefundRequestService
         }
         else if (isLateScheduleViolation)
         {
-            // Case 3: Mid-term violation / Coach late with training schedule (2-day advance rule)
+            // Case 3: Coach late with training schedule (anytime, image evidence required)
             refundCase = "CASE_3";
-            caseTitle = "Case 3: Mid-term violation / Coach late with training schedule (2-day advance rule)";
-            caseDescription = "Applies pro-rata refund for all unperformed sessions. The coach is only paid for sessions marked Completed.";
+            caseTitle = "Case 3: Coach late with training schedule (anytime, image evidence required)";
+            caseDescription = "Applies pro-rata refund for all unperformed sessions when the coach fails to provide the schedule on time (verified via image evidence). The coach is only paid for sessions marked Completed.";
 
             traineeRefund = Math.Min(totalAmount, Math.Round(unitPrice * unperformedSessions, 0));
             coachPayout = Math.Min(totalAmount - traineeRefund, Math.Round(unitPrice * completedSessions, 0));

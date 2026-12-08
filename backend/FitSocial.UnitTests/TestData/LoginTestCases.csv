@@ -30,3 +30,5 @@ UTCID28,A,john@example.com,Password123,COACH,TRUE,TRUE,hashed,TRUE,TRUE,3,COACH,
 UTCID29,A,john@example.com,Password123,COACH,TRUE,TRUE,hashed,TRUE,TRUE,1,COACH, pending ,FALSE,Your account application is currently under credential verification. Please check back later.,FALSE,ACTIVE,FALSE,FALSE,FALSE,0
 UTCID30,N,  john@example.com  ,Password123,TRAINEE,TRUE,TRUE,hashed,TRUE,FALSE,0,TRAINEE,EMPTY,TRUE,Signed in successfully!,FALSE,,FALSE,FALSE,FALSE,0
 UTCID31,N,john@example.com,Password123,  TRAINEE  ,TRUE,TRUE,hashed,TRUE,FALSE,0,TRAINEE,EMPTY,TRUE,Signed in successfully!,FALSE,,FALSE,FALSE,FALSE,0
+UTCID32,A,john@example.com,Password123,,TRUE,TRUE,hashed,TRUE,TRUE,3,TRAINEE,EMPTY,FALSE,"Your account has been locked due to multiple reports. The 3-day appeal window has expired, so you can no longer submit an appeal.",TRUE,,TRUE,FALSE,TRUE,4
+UTCID33,A,john@example.com,Password123,COACH,TRUE,TRUE,hashed,TRUE,TRUE,3,COACH,EMPTY,FALSE,"Your account has been locked due to multiple reports. The 3-day appeal window has expired, so you can no longer submit an appeal.",TRUE,,TRUE,FALSE,TRUE,4

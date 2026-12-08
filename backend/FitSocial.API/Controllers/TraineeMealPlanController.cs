@@ -13,7 +13,7 @@ namespace FitSocial.API.Controllers;
 
 [ApiController]
 [Route("api/trainee/meal-plan")]
-[Authorize]
+[Authorize(Roles = "TRAINEE,COACH")]
 public class TraineeMealPlanController : ControllerBase
 {
     private readonly IMealPlanService _mealPlanService;
@@ -44,7 +44,7 @@ public class TraineeMealPlanController : ControllerBase
 
         var result = await _mealPlanService.GetTraineeMealPlanAsync(traineeId, orderDetailsId, cancellationToken);
         if (result == null)
-            return Ok(ApiResponseDto<TraineeMealPlanDto?>.Ok(null, "No meal plan assigned yet."));
+            return NotFound(ApiResponseDto<TraineeMealPlanDto?>.Fail("Order detail not found or does not belong to you."));
 
         return Ok(ApiResponseDto<TraineeMealPlanDto>.Ok(result, "Meal plan retrieved successfully."));
     }

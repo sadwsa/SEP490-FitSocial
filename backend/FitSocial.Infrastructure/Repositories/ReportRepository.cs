@@ -87,7 +87,11 @@ public class ReportRepository : Repository<Report>, IReportRepository
 
         if (!string.IsNullOrWhiteSpace(searchTerm))
         {
-            var term = $"%{searchTerm.Trim()}%";
+            var escaped = searchTerm.Trim()
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+            var term = $"%{escaped}%";
             query = query.Where(r =>
                 (r.Reason != null && EF.Functions.ILike(r.Reason, term)) ||
                 (r.Description != null && EF.Functions.ILike(r.Description, term)) ||
@@ -102,8 +106,11 @@ public class ReportRepository : Repository<Report>, IReportRepository
         if (pageNumber < 1) pageNumber = 1;
         if (pageSize < 1) pageSize = 10;
 
-        var items = await query
-            .OrderByDescending(r => r.CreatedAt)
+        var orderedQuery = !string.IsNullOrWhiteSpace(appealStatus)
+            ? query.OrderByDescending(r => r.AppealedAt ?? r.CreatedAt).ThenByDescending(r => r.CreatedAt)
+            : query.OrderByDescending(r => r.CreatedAt);
+
+        var items = await orderedQuery
             .Skip((pageNumber - 1) * pageSize)
             .Take(pageSize)
             .Include(r => r.Reporter)

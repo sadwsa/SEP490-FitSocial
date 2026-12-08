@@ -35,8 +35,11 @@ public class MealPlanRepository : IMealPlanRepository
             .Include(mp => mp.OrderDetails)
                 .ThenInclude(od => od!.Order)
                     .ThenInclude(o => o!.Buyer)
-            .Where(mp => mp.OrderDetailsId == orderDetailsId && mp.Status != "DELETED")
-            .OrderByDescending(mp => mp.CreatedAt)
+            .Where(mp => mp.OrderDetailsId == orderDetailsId && (mp.Status == null || mp.Status.ToUpper() != "DELETED"))
+            .OrderByDescending(mp =>
+                mp.Status != null && (mp.Status.ToUpper() == "ACTIVE" || mp.Status.ToUpper() == "PUBLISHED" || mp.Status.ToUpper() == "COMPLETED") ? 2 :
+                mp.Status != null && mp.Status.ToUpper() == "CANCELLED" ? 0 : 1)
+            .ThenByDescending(mp => mp.CreatedAt)
             .FirstOrDefaultAsync(ct);
     }
 
@@ -131,11 +134,15 @@ public class MealPlanRepository : IMealPlanRepository
                 .ThenInclude(od => od!.Package)
             .Include(mp => mp.MealPlanItems.OrderBy(i => i.WeekNumber).ThenBy(i => i.DayNumber).ThenBy(i => i.SortOrder))
                 .ThenInclude(i => i.MealCompletionLogs)
-            .Where(mp => mp.OrderDetailsId == orderDetailsId && mp.Status != "DELETED" &&
-                (mp.CoachId == coachId
-                 || (mp.OrderDetails != null && mp.OrderDetails.Order != null && mp.OrderDetails.Order.CoachId == coachId)
-                 || (mp.OrderDetails != null && mp.OrderDetails.Package != null && mp.OrderDetails.Package.CoachId == coachId)))
-            .OrderByDescending(mp => mp.CreatedAt)
+            .Where(mp => mp.OrderDetailsId == orderDetailsId
+                && (mp.Status == null || mp.Status.ToUpper() != "DELETED")
+                && (mp.CoachId == coachId
+                    || (mp.OrderDetails != null && mp.OrderDetails.Order != null && mp.OrderDetails.Order.CoachId == coachId)
+                    || (mp.OrderDetails != null && mp.OrderDetails.Package != null && mp.OrderDetails.Package.CoachId == coachId)))
+            .OrderByDescending(mp =>
+                mp.Status != null && (mp.Status.ToUpper() == "ACTIVE" || mp.Status.ToUpper() == "PUBLISHED" || mp.Status.ToUpper() == "COMPLETED") ? 2 :
+                mp.Status != null && mp.Status.ToUpper() == "CANCELLED" ? 0 : 1)
+            .ThenByDescending(mp => mp.CreatedAt)
             .FirstOrDefaultAsync(ct);
     }
 }

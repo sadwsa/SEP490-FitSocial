@@ -21,27 +21,29 @@ public class ViewCoachListServiceTests
     private static readonly Guid AliceId = Guid.Parse("11111111-1111-1111-1111-111111111111");
     private static readonly Guid BobId = Guid.Parse("22222222-2222-2222-2222-222222222222");
 
-    private static CoachProfile MakeCoach(Guid id, string fullName, int exp, string status, string approval,
+    private static CoachListSummary MakeCoach(Guid id, string fullName, int exp, string status, string approval,
         int locationCount, params int?[] ratings)
     {
-        var coach = new CoachProfile
+        var validRatings = ratings.Where(r => r.HasValue).Select(r => (double)r!.Value).ToList();
+        return new CoachListSummary
         {
             CoachId = id,
+            FullName = fullName,
+            AvatarUrl = "avatar.png",
             ExperienceYears = exp,
             Bio = "bio " + fullName,
             Status = status,
             ApprovalStatus = approval,
-            Reviews = ratings.Select(r => new Review { Rating = r }).ToList(),
-            Locations = Enumerable.Range(0, locationCount).Select(i => new Location { LocationName = "Loc" + i }).ToList()
+            AverageRating = validRatings.Count > 0 ? validRatings.Average() : 0.0,
+            TotalReviews = validRatings.Count,
+            Locations = Enumerable.Range(0, locationCount).Select(i => "Loc" + i).ToList()
         };
-        coach.Coach = new User { FullName = fullName, AvatarUrl = "avatar.png" };
-        return coach;
     }
 
-    private static readonly CoachProfile Alice = MakeCoach(AliceId, "Alice Johnson", 5, "ACTIVE", "APPROVED", 2, 5, 4);
-    private static readonly CoachProfile Bob = MakeCoach(BobId, "Bob Smith", 2, "ACTIVE", "APPROVED", 0, 3);
+    private static readonly CoachListSummary Alice = MakeCoach(AliceId, "Alice Johnson", 5, "ACTIVE", "APPROVED", 2, 5, 4);
+    private static readonly CoachListSummary Bob = MakeCoach(BobId, "Bob Smith", 2, "ACTIVE", "APPROVED", 0, 3);
 
-    private static readonly Dictionary<string, CoachProfile> AllByName = new()
+    private static readonly Dictionary<string, CoachListSummary> AllByName = new()
     {
         ["Alice Johnson"] = Alice,
         ["Bob Smith"] = Bob
@@ -168,21 +170,22 @@ public class ViewCoachListServiceTests
     public async Task GetAllCoachesAsync_CoachWithNullNavigation_MapsToUnknownCoach()
     {
         _repo.Reset();
-        var coach = new CoachProfile
+        var coach = new CoachListSummary
         {
             CoachId = Guid.NewGuid(),
             ExperienceYears = 3,
             Status = "ACTIVE",
             ApprovalStatus = "APPROVED",
-            Reviews = new List<Review>(),
-            Locations = new List<Location>(),
-            Coach = null!
+            AverageRating = 0.0,
+            TotalReviews = 0,
+            Locations = new List<string>(),
+            FullName = null
         };
 
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { coach }, 1));
+            .ReturnsAsync((new List<CoachListSummary> { coach }, 1));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 1, 6, CancellationToken.None);
@@ -199,7 +202,7 @@ public class ViewCoachListServiceTests
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { coach }, 1));
+            .ReturnsAsync((new List<CoachListSummary> { coach }, 1));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 1, 6, CancellationToken.None);
@@ -216,7 +219,7 @@ public class ViewCoachListServiceTests
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 2, 1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { Bob }, 2));
+            .ReturnsAsync((new List<CoachListSummary> { Bob }, 2));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 2, 1, CancellationToken.None);
@@ -232,23 +235,24 @@ public class ViewCoachListServiceTests
     [Fact(DisplayName = "UTCID23 - Null reviews yield zero rating and zero total reviews")]
     public async Task GetAllCoachesAsync_ReviewsNull_RatingZeroAndTotalReviewsZero()
     {
-        // Branch: c.Reviews is null -> null-conditional returns null -> fallback to empty list
         _repo.Reset();
-        var coach = new CoachProfile
+        var coach = new CoachListSummary
         {
             CoachId = Guid.NewGuid(),
             ExperienceYears = 3,
             Status = "ACTIVE",
             ApprovalStatus = "APPROVED",
-            Reviews = null!,
-            Locations = new List<Location>(),
-            Coach = new User { FullName = "Null Reviews Coach", AvatarUrl = "avatar.png" }
+            AverageRating = 0.0,
+            TotalReviews = 0,
+            Locations = new List<string>(),
+            FullName = "Null Reviews Coach",
+            AvatarUrl = "avatar.png"
         };
 
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { coach }, 1));
+            .ReturnsAsync((new List<CoachListSummary> { coach }, 1));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 1, 6, CancellationToken.None);
@@ -264,21 +268,23 @@ public class ViewCoachListServiceTests
     {
         // Branch: c.Locations is null -> null-coalescing fallback to empty list
         _repo.Reset();
-        var coach = new CoachProfile
+        var coach = new CoachListSummary
         {
             CoachId = Guid.NewGuid(),
             ExperienceYears = 3,
             Status = "ACTIVE",
             ApprovalStatus = "APPROVED",
-            Reviews = new List<Review> { new Review { Rating = 5 } },
+            AverageRating = 5.0,
+            TotalReviews = 1,
             Locations = null!,
-            Coach = new User { FullName = "Null Locations Coach", AvatarUrl = "avatar.png" }
+            FullName = "Null Locations Coach",
+            AvatarUrl = "avatar.png"
         };
 
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { coach }, 1));
+            .ReturnsAsync((new List<CoachListSummary> { coach }, 1));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 1, 6, CancellationToken.None);
@@ -296,7 +302,7 @@ public class ViewCoachListServiceTests
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 1, 6, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { Alice }, 1));
+            .ReturnsAsync((new List<CoachListSummary> { Alice }, 1));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 0, 6, CancellationToken.None);
@@ -315,7 +321,7 @@ public class ViewCoachListServiceTests
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 1, 6, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { Alice }, 1));
+            .ReturnsAsync((new List<CoachListSummary> { Alice }, 1));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 1, 0, CancellationToken.None);
@@ -334,7 +340,7 @@ public class ViewCoachListServiceTests
         _repo.Setup(r => r.GetAllCoachesWithDetailsAsync(
                 It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
                 1, 100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new List<CoachProfile> { Alice }, 1));
+            .ReturnsAsync((new List<CoachListSummary> { Alice }, 1));
 
         var sut = CreateSut();
         var result = await sut.GetAllCoachesAsync(null, null, null, 1, 150, CancellationToken.None);

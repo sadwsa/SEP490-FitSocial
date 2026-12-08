@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
@@ -44,11 +45,24 @@ public class CoachesController : ControllerBase
 
     /// <summary>
     /// Gets a list of coaches with filtering and sorting.
-    /// Requires authentication (consistent with the frontend discover page).
+    /// Restricted to TRAINEE and COACH roles.
     /// </summary>
     [HttpGet]
+    [Authorize(Roles = "TRAINEE,COACH")]
+    [ProducesResponseType(typeof(ApiResponseDto<PagedResultDto<CoachListDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponseDto<object>), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> GetAllCoaches([FromQuery] string? searchKeyword, [FromQuery] int? minExperience, [FromQuery] string? sortBy, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 6, CancellationToken cancellationToken = default)
     {
+        if (!ModelState.IsValid)
+        {
+            var errorMessage = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .FirstOrDefault(m => !string.IsNullOrWhiteSpace(m))
+                ?? "Invalid query parameters.";
+            return BadRequest(ApiResponseDto<object>.Fail(errorMessage));
+        }
+
         var result = await _coachService.GetAllCoachesAsync(searchKeyword, minExperience, sortBy, pageNumber, pageSize, cancellationToken);
         return Ok(ApiResponseDto<PagedResultDto<CoachListDto>>.Ok(result));
     }
@@ -115,7 +129,7 @@ public class CoachesController : ControllerBase
     {
         var userIdStr = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                      ?? User.FindFirst("sub")?.Value;
-        if (!Guid.TryParse(userIdStr, out var currentUserId))
+        if (!Guid.TryParse(userIdStr, out var currentUserId) || currentUserId == Guid.Empty)
         {
             return Unauthorized(ApiResponseDto<List<CoachBankAccountDto>>.Fail("Unauthorized"));
         }
@@ -135,7 +149,7 @@ public class CoachesController : ControllerBase
     {
         var userIdStr = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                      ?? User.FindFirst("sub")?.Value;
-        if (!Guid.TryParse(userIdStr, out var currentUserId))
+        if (!Guid.TryParse(userIdStr, out var currentUserId) || currentUserId == Guid.Empty)
         {
             return Unauthorized(ApiResponseDto<CoachBankAccountDto>.Fail("Unauthorized"));
         }
@@ -156,7 +170,7 @@ public class CoachesController : ControllerBase
     {
         var userIdStr = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                      ?? User.FindFirst("sub")?.Value;
-        if (!Guid.TryParse(userIdStr, out var currentUserId))
+        if (!Guid.TryParse(userIdStr, out var currentUserId) || currentUserId == Guid.Empty)
         {
             return Unauthorized(ApiResponseDto<CoachBankAccountDto>.Fail("Unauthorized"));
         }
@@ -176,7 +190,7 @@ public class CoachesController : ControllerBase
     {
         var userIdStr = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                      ?? User.FindFirst("sub")?.Value;
-        if (!Guid.TryParse(userIdStr, out var currentUserId))
+        if (!Guid.TryParse(userIdStr, out var currentUserId) || currentUserId == Guid.Empty)
         {
             return Unauthorized(ApiResponseDto<bool>.Fail("Unauthorized"));
         }
@@ -196,7 +210,7 @@ public class CoachesController : ControllerBase
     {
         var userIdStr = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                      ?? User.FindFirst("sub")?.Value;
-        if (!Guid.TryParse(userIdStr, out var currentUserId))
+        if (!Guid.TryParse(userIdStr, out var currentUserId) || currentUserId == Guid.Empty)
         {
             return Unauthorized(ApiResponseDto<bool>.Fail("Unauthorized"));
         }

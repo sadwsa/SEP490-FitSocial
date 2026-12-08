@@ -2,7 +2,7 @@
 @inject ICoachService CoachService
 @inject NavigationManager Navigation
 @inject AppShellContext Shell
-@attribute [Authorize]
+@attribute [Authorize(Roles = "TRAINEE,COACH")]
 @implements IDisposable
 @using FitSocial.Client.Layout
 @using System.Threading
@@ -18,12 +18,14 @@
     <!-- Filter Section -->
     <div class="bg-white rounded-xl shadow-sm p-4 border border-gray-100">
         <form @onsubmit="SearchCoaches" class="flex flex-col sm:flex-row gap-3">
-            <input type="text" class="flex-1 bg-gray-100 rounded-lg py-2 px-4 focus:outline-none focus:ring-2 focus:ring-[#FF5500] text-sm text-gray-700" placeholder="Search by name or bio..." @bind="searchKeyword">
+            <input type="text" maxlength="200" class="flex-1 bg-gray-100 rounded-lg py-2 px-4 focus:outline-none focus:ring-2 focus:ring-[#FF5500] text-sm text-gray-700" placeholder="Search by name or bio..." @bind="searchKeyword">
             <input type="number" class="w-full sm:w-28 bg-gray-100 rounded-lg py-2 px-4 focus:outline-none focus:ring-2 focus:ring-[#FF5500] text-sm text-gray-700" placeholder="Min Exp" min="0" @bind="minExperience">
-            <select class="w-full sm:w-36 bg-gray-100 rounded-lg py-2 px-3 focus:outline-none focus:ring-2 focus:ring-[#FF5500] text-sm text-gray-700" @bind="sortBy" @bind:after="OnFilterChanged">
+            <select class="w-full sm:w-40 bg-gray-100 rounded-lg py-2 px-3 focus:outline-none focus:ring-2 focus:ring-[#FF5500] text-sm text-gray-700" @bind="sortBy" @bind:after="OnFilterChanged">
                 <option value="">Sort: Default</option>
                 <option value="exp_desc">Exp: High-Low</option>
                 <option value="exp_asc">Exp: Low-High</option>
+                <option value="rating_desc">Rating: High-Low</option>
+                <option value="rating_asc">Rating: Low-High</option>
                 <option value="name_asc">Name: A-Z</option>
                 <option value="name_desc">Name: Z-A</option>
             </select>
@@ -32,10 +34,14 @@
                 <option value="12">12 / page</option>
                 <option value="24">24 / page</option>
             </select>
-            <button type="submit" class="bg-[#FF5500] hover:bg-[#E64A00] text-white px-5 py-2 rounded-lg font-semibold text-sm hover:shadow-md hover:-translate-y-0.5 transition-all flex items-center justify-center cursor-pointer">
+            <button type="submit" disabled="@isLoading" class="bg-[#FF5500] hover:bg-[#E64A00] disabled:opacity-50 disabled:cursor-not-allowed text-white px-5 py-2 rounded-lg font-semibold text-sm hover:shadow-md hover:-translate-y-0.5 transition-all flex items-center justify-center cursor-pointer">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
             </button>
         </form>
+        @if (!string.IsNullOrEmpty(minExpValidationMessage))
+        {
+            <p class="text-xs text-red-600 mt-2 font-medium">@minExpValidationMessage</p>
+        }
     </div>
 
     <!-- Content -->
@@ -115,7 +121,14 @@
                             </div>
                             <div class="flex items-center gap-1.5">
                                 <svg class="w-4 h-4 text-yellow-400 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
-                                <span class="font-semibold text-gray-800 text-sm">@(coach.Rating?.ToString("0.0") ?? "0.0")</span>
+                                @if (coach.TotalReviews > 0)
+                                {
+                                    <span class="font-semibold text-gray-800 text-sm">@((coach.Rating ?? 0).ToString("0.0")) <span class="text-gray-500 font-normal">(@coach.TotalReviews)</span></span>
+                                }
+                                else
+                                {
+                                    <span class="text-gray-500 text-sm font-medium">No reviews</span>
+                                }
                             </div>
 
                         </div>
@@ -146,9 +159,21 @@
 </div>
 
 @code {
+    [SupplyParameterFromQuery(Name = "q")] public string? QuerySearch { get; set; }
+    [SupplyParameterFromQuery(Name = "minExp")] public int? QueryMinExp { get; set; }
+    [SupplyParameterFromQuery(Name = "sort")] public string? QuerySort { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] public int? QueryPage { get; set; }
+    [SupplyParameterFromQuery(Name = "pageSize")] public int? QueryPageSize { get; set; }
+
+    private static readonly HashSet<string> AllowedSortValues = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", "exp_desc", "exp_asc", "rating_desc", "rating_asc", "name_asc", "name_desc"
+    };
+
     private List<CoachListDto> coaches = new List<CoachListDto>();
     private bool isLoading = true;
     private string? errorMessage;
+    private string? minExpValidationMessage;
 
     // Filters
     private string? searchKeyword = "";
@@ -161,80 +186,175 @@
     private int totalCount = 0;
     private int totalPages = 0;
 
-    // Cancellation for in-flight requests when navigating away
+    // Cancellation & lifecycle guard
     private CancellationTokenSource? _cts;
+    private bool _disposed;
 
     protected override async Task OnInitializedAsync()
     {
+        if (!string.IsNullOrWhiteSpace(QuerySearch))
+        {
+            var trimmed = QuerySearch.Trim();
+            searchKeyword = trimmed.Length > 200 ? trimmed[..200] : trimmed;
+        }
+
+        if (QueryMinExp.HasValue && QueryMinExp.Value >= 0)
+            minExperience = QueryMinExp.Value;
+
+        if (!string.IsNullOrWhiteSpace(QuerySort) && AllowedSortValues.Contains(QuerySort.Trim()))
+            sortBy = QuerySort.Trim().ToLowerInvariant();
+
+        if (QueryPageSize is 6 or 12 or 24)
+            pageSize = QueryPageSize.Value;
+
+        if (QueryPage.HasValue && QueryPage.Value >= 1)
+            pageNumber = QueryPage.Value;
+
         // Topbar do AppShellLayout render: đăng ký hành vi tìm kiếm cho trang này
         Shell.SearchPlaceholder = "Search coaches...";
-        Shell.SearchTerm = string.Empty;
+        Shell.SearchTerm = searchKeyword ?? string.Empty;
         Shell.SearchExecuteHandler = ExecuteHeaderSearch;
         Shell.SearchClearHandler = ClearHeaderSearch;
         Shell.NotifyChanged();
 
-        await LoadCoaches();
+        await LoadCoaches(pageNumber);
+    }
+
+    private bool ValidateMinExperience()
+    {
+        if (minExperience.HasValue && minExperience.Value < 0)
+        {
+            minExpValidationMessage = "Minimum experience cannot be negative.";
+            return false;
+        }
+
+        minExpValidationMessage = null;
+        return true;
     }
 
     private async Task ExecuteHeaderSearch()
     {
+        if (_disposed) return;
         searchKeyword = Shell.SearchTerm;
+        if (!ValidateMinExperience())
+        {
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
         await LoadCoaches(1);
     }
 
     private async Task ClearHeaderSearch()
     {
+        if (_disposed) return;
         searchKeyword = string.Empty;
+        if (!ValidateMinExperience())
+        {
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
         await LoadCoaches(1);
     }
 
     private async Task SearchCoaches()
     {
+        if (!ValidateMinExperience()) return;
         Shell.SearchTerm = searchKeyword ?? string.Empty;
         Shell.NotifyChanged();
         await LoadCoaches(1);
     }
 
-    private Task OnFilterChanged() => LoadCoaches(1);
-
-    private async Task LoadCoaches(int? requestedPage = null)
+    private async Task OnFilterChanged()
     {
-        // Cancel any in-flight request
-        _cts?.Cancel();
-        _cts?.Dispose();
+        if (!ValidateMinExperience()) return;
+        Shell.SearchTerm = searchKeyword ?? string.Empty;
+        Shell.NotifyChanged();
+        await LoadCoaches(1);
+    }
+
+    private string BuildCurrentUrl()
+    {
+        var queryParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(searchKeyword))
+        {
+            var trimmed = searchKeyword.Trim();
+            if (trimmed.Length > 200) trimmed = trimmed[..200];
+            queryParts.Add($"q={Uri.EscapeDataString(trimmed)}");
+        }
+        if (minExperience.HasValue && minExperience.Value >= 0)
+            queryParts.Add($"minExp={minExperience.Value}");
+        if (!string.IsNullOrWhiteSpace(sortBy))
+            queryParts.Add($"sort={Uri.EscapeDataString(sortBy.Trim())}");
+        if (pageNumber > 1)
+            queryParts.Add($"page={pageNumber}");
+        if (pageSize != 6)
+            queryParts.Add($"pageSize={pageSize}");
+
+        return queryParts.Count > 0 ? $"coaches?{string.Join("&", queryParts)}" : "coaches";
+    }
+
+    private void SyncUrlWithFilters()
+    {
+        if (_disposed) return;
+        var targetRelative = BuildCurrentUrl();
+        var currentRelative = Navigation.ToBaseRelativePath(Navigation.Uri);
+        if (!string.Equals(currentRelative, targetRelative, StringComparison.Ordinal))
+        {
+            Navigation.NavigateTo(targetRelative, replace: true);
+        }
+    }
+
+    private async Task LoadCoaches(int? requestedPage = null, bool allowPageClamp = true, int? fallbackPage = null)
+    {
+        if (_disposed) return;
+
+        // Cancel any in-flight request safely
+        var oldCts = _cts;
+        _cts = null;
+        if (oldCts != null)
+        {
+            try { oldCts.Cancel(); } catch (ObjectDisposedException) { }
+            oldCts.Dispose();
+        }
+
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
 
-        isLoading = true;
-        errorMessage = null;
-
-        var previousPage = pageNumber;
+        var originalPage = fallbackPage ?? pageNumber;
         if (requestedPage.HasValue && requestedPage.Value >= 1)
             pageNumber = requestedPage.Value;
+
+        isLoading = true;
+        errorMessage = null;
+        SyncUrlWithFilters();
+        await InvokeAsync(StateHasChanged);
 
         try
         {
             var response = await CoachService.GetAllCoachesAsync(searchKeyword, minExperience, sortBy, pageNumber, pageSize, token);
-            if (token.IsCancellationRequested) return;
+            if (_disposed || token.IsCancellationRequested) return;
 
-            if (response.Success && response.Data != null)
+            if (response != null && response.Success && response.Data != null)
             {
                 totalCount = response.Data.TotalCount;
                 totalPages = response.Data.TotalPages;
-                if (totalPages > 0 && pageNumber > totalPages)
+                var items = response.Data.Items ?? new List<CoachListDto>();
+
+                if (allowPageClamp && totalPages > 0 && (pageNumber > totalPages || (totalCount > 0 && items.Count == 0 && pageNumber > 1)))
                 {
-                    await LoadCoaches(totalPages);
+                    await LoadCoaches(Math.Max(1, totalPages), allowPageClamp: false, fallbackPage: originalPage);
                     return;
                 }
-                coaches = response.Data.Items ?? new List<CoachListDto>();
+                coaches = items;
             }
             else
             {
                 coaches = new List<CoachListDto>();
                 totalCount = 0;
                 totalPages = 0;
-                errorMessage = response.Message ?? "Failed to load coaches.";
-                pageNumber = previousPage;
+                errorMessage = response?.Message ?? "Failed to load coaches.";
+                pageNumber = originalPage;
+                SyncUrlWithFilters();
             }
         }
         catch (OperationCanceledException)
@@ -242,10 +362,23 @@
             // Request cancelled (e.g. navigation away) - do nothing
             return;
         }
+        catch (Exception)
+        {
+            if (_disposed || token.IsCancellationRequested) return;
+            coaches = new List<CoachListDto>();
+            totalCount = 0;
+            totalPages = 0;
+            errorMessage = "An unexpected error occurred while loading coaches.";
+            pageNumber = originalPage;
+            SyncUrlWithFilters();
+        }
         finally
         {
-            if (!token.IsCancellationRequested)
+            if (!_disposed && !token.IsCancellationRequested)
+            {
                 isLoading = false;
+                await InvokeAsync(StateHasChanged);
+            }
         }
     }
 
@@ -263,8 +396,17 @@
 
     public void Dispose()
     {
-        _cts?.Cancel();
-        _cts?.Dispose();
+        if (_disposed) return;
+        _disposed = true;
+
+        var cts = _cts;
+        _cts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            cts.Dispose();
+        }
+
         Shell.Reset();
     }
 }

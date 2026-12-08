@@ -6,6 +6,7 @@
 @inject FitSocial.Client.Services.Files.IFileUploadService FileUploadService
 @inject NavigationManager Navigation
 @inject AppShellContext Shell
+@using System.Globalization
 @using FitSocial.Client.Layout
 @using FitSocial.Client.Models.MealPlans
 
@@ -57,7 +58,7 @@
                     </button>
                 </div>
             }
-            else if (mealPlan == null || mealPlan.Status == "DRAFT" || !mealPlan.Weeks.Any())
+            else if (mealPlan == null || !IsMealPlanAccessibleStatus(mealPlan.Status) || !mealPlan.Weeks.Any())
             {
                 <!-- Empty / Pending Meal Plan State -->
                 <div class="bg-white rounded-2xl p-12 shadow-xs border border-gray-100 flex flex-col items-center text-center">
@@ -92,9 +93,12 @@
                 <div class="bg-white rounded-2xl p-6 shadow-xs border border-gray-100">
                     <div class="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b border-gray-100">
                         <div class="flex items-start gap-4">
-                            @if (!string.IsNullOrWhiteSpace(mealPlan.PackageThumbnailUrl))
+                            @{
+                                var safeThumbUrl = GetSafeMediaUrl(mealPlan.PackageThumbnailUrl, allowRelative: true);
+                            }
+                            @if (safeThumbUrl != null)
                             {
-                                <img src="@mealPlan.PackageThumbnailUrl" alt="@mealPlan.PackageTitle" class="w-20 h-20 rounded-2xl object-cover border border-gray-100 flex-shrink-0 shadow-xs" />
+                                <img src="@safeThumbUrl" alt="@mealPlan.PackageTitle" class="w-20 h-20 rounded-2xl object-cover border border-gray-100 flex-shrink-0 shadow-xs" />
                             }
                             else
                             {
@@ -139,6 +143,12 @@
                                                     @mealPlan.RemainingDays.Value day(s) remaining
                                                 </span>
                                             }
+                                            else if (mealPlan.EndDate.HasValue && mealPlan.EndDate.Value.Date == BusinessToday)
+                                            {
+                                                <span class="px-2.5 py-1 rounded-lg font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                                    Last day today
+                                                </span>
+                                            }
                                             else
                                             {
                                                 <span class="px-2.5 py-1 rounded-lg font-bold bg-rose-50 text-rose-700 border border-rose-200">
@@ -175,7 +185,7 @@
                             <span class="font-bold text-emerald-600">@mealPlan.CompletedMealsCount / @mealPlan.TotalMealsCount meals approved (@($"{mealPlan.ProgressPercentage:N0}%"))</span>
                         </div>
                         <div class="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
-                            <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all duration-500" style="width: @($"{mealPlan.ProgressPercentage}%")"></div>
+                            <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all duration-500" style="width: @(mealPlan.ProgressPercentage.ToString(CultureInfo.InvariantCulture))%"></div>
                         </div>
                     </div>
 
@@ -325,16 +335,19 @@
                                         }
 
                                         <!-- Meal Photo Proof (if submitted) -->
-                                        @if (!string.IsNullOrWhiteSpace(meal.MediaUrl))
+                                        @{
+                                            var safeMealMediaUrl = GetSafeMediaUrl(meal.MediaUrl);
+                                        }
+                                        @if (safeMealMediaUrl != null)
                                         {
                                             <div class="mt-3 p-2.5 bg-gray-50 rounded-xl border border-gray-200/70">
                                                 <div class="flex items-center justify-between text-xs mb-1.5">
                                                     <span class="text-gray-600 font-semibold">Meal Photo Proof:</span>
-                                                    <a href="@meal.MediaUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-700 underline font-bold">
+                                                    <a href="@safeMealMediaUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-700 underline font-bold">
                                                         View full photo
                                                     </a>
                                                 </div>
-                                                <img src="@meal.MediaUrl" alt="Meal photo proof" class="w-full max-h-40 object-cover rounded-lg border border-gray-200" />
+                                                <img src="@safeMealMediaUrl" alt="Meal photo proof" class="w-full max-h-40 object-cover rounded-lg border border-gray-200" />
                                             </div>
                                         }
 
@@ -530,7 +543,10 @@
 
                     <div>
                         <label class="font-bold text-gray-700 block mb-1">Meal Photo Proof: <span class="text-red-500">*</span></label>
-                        <InputFile OnChange="HandleProofFileUpload" accept="image/*" class="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 cursor-pointer" />
+                        <InputFile OnChange="HandleProofFileUpload" accept="image/*" disabled="@(isUploadingProof || isSubmittingProof)" class="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 cursor-pointer disabled:opacity-50" />
+                        @{
+                            var safeProofPreviewUrl = GetSafeMediaUrl(proofMediaUrl);
+                        }
                         @if (isUploadingProof)
                         {
                             <div class="mt-2 flex items-center gap-2 text-emerald-600 font-semibold">
@@ -538,17 +554,17 @@
                                 <span>Uploading meal photo...</span>
                             </div>
                         }
-                        else if (!string.IsNullOrWhiteSpace(proofMediaUrl))
+                        else if (safeProofPreviewUrl != null)
                         {
                             <div class="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-col gap-2 text-emerald-800">
                                 <div class="flex items-center justify-between gap-2">
                                     <span class="truncate max-w-xs font-medium">✓ Meal photo attached</span>
                                     <div class="flex items-center gap-3 flex-shrink-0">
-                                        <a href="@proofMediaUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 font-bold underline">View</a>
+                                        <a href="@safeProofPreviewUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 font-bold underline">View</a>
                                         <button type="button" @onclick="() => proofMediaUrl = null" class="text-rose-600 hover:text-rose-700 font-bold cursor-pointer">Remove</button>
                                     </div>
                                 </div>
-                                <img src="@proofMediaUrl" alt="Meal proof preview" class="w-full max-h-44 object-cover rounded-lg border border-emerald-200" />
+                                <img src="@safeProofPreviewUrl" alt="Meal proof preview" class="w-full max-h-44 object-cover rounded-lg border border-emerald-200" />
                             </div>
                         }
                     </div>
@@ -556,6 +572,7 @@
                     <div>
                         <label class="font-bold text-gray-700 block mb-1">Your Meal Notes (optional):</label>
                         <textarea @bind="proofNotes"
+                                  @bind:event="oninput"
                                   maxlength="300"
                                   rows="3"
                                   placeholder="e.g. Prepared 150g grilled chicken breast with steamed broccoli and brown rice..."
@@ -593,8 +610,27 @@
     private string? errorMessage;
     private string? toastMessage;
     private bool toastIsError = false;
-    private int _toastVersion = 0;
+    private System.Threading.CancellationTokenSource? _toastCts;
     private bool showReportCoachModal = false;
+    private int _proofModalSessionId = 0;
+    private const long MaxProofUploadBytes = 5 * 1024 * 1024;
+
+    private static bool IsMealPlanAccessibleStatus(string? status)
+    {
+        var normalized = status?.Trim().ToUpperInvariant();
+        return normalized is "ACTIVE" or "PUBLISHED" or "COMPLETED";
+    }
+
+    private static string? GetSafeMediaUrl(string? url, bool allowRelative = false)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var trimmed = url.Trim();
+        if (trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return trimmed;
+        if (allowRelative && trimmed.StartsWith("/", StringComparison.Ordinal) && !trimmed.StartsWith("//", StringComparison.Ordinal))
+            return trimmed;
+        return null;
+    }
 
     private short selectedWeekNumber = 1;
     private short selectedDayNumber = 1;
@@ -666,15 +702,31 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (OrderDetailsId != Guid.Empty && OrderDetailsId != _loadedOrderDetailsId)
+        if (OrderDetailsId == Guid.Empty)
+        {
+            _loadedOrderDetailsId = Guid.Empty;
+            mealPlan = null;
+            isLoading = false;
+            errorMessage = "Invalid meal plan link.";
+            return;
+        }
+
+        if (OrderDetailsId != _loadedOrderDetailsId)
         {
             _loadedOrderDetailsId = OrderDetailsId;
+            mealNotes.Clear();
+            ResetSubmitProofModal(force: true);
+            mealPlan = null;
+            selectedWeekNumber = 1;
+            selectedDayNumber = 1;
             await LoadMealPlanAsync();
         }
     }
 
     public void Dispose()
     {
+        _toastCts?.Cancel();
+        _toastCts?.Dispose();
         Shell.Reset();
     }
 
@@ -720,9 +772,10 @@
                 mealPlan = null;
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            errorMessage = "Unable to load meal plan: " + ex.Message;
+            mealPlan = null;
+            errorMessage = "Unable to load your meal plan right now. Please try again.";
         }
         finally
         {
@@ -747,6 +800,8 @@
 
     private async Task HandleSaveMissedReason(MealPlanItemModel meal)
     {
+        if (savingMissedMealId.HasValue) return;
+
         var note = GetMealNote(meal.MealPlanItemId);
         if (string.IsNullOrWhiteSpace(note))
         {
@@ -775,6 +830,10 @@
                 ShowToast(res.Message ?? "Failed to save missed meal reason.", isError: true);
             }
         }
+        catch (Exception)
+        {
+            ShowToast("An unexpected error occurred while saving your missed reason. Please try again.", isError: true);
+        }
         finally
         {
             savingMissedMealId = null;
@@ -783,10 +842,12 @@
 
     private void OpenSubmitProofModal(MealPlanItemModel meal)
     {
+        _proofModalSessionId++;
         submittingMeal = meal;
-        proofMediaUrl = meal.MediaUrl;
+        proofMediaUrl = GetSafeMediaUrl(meal.MediaUrl);
         proofNotes = meal.TraineeNotes;
         proofErrorMessage = null;
+        isUploadingProof = false;
         showProofModal = true;
     }
 
@@ -795,11 +856,13 @@
     private void ResetSubmitProofModal(bool force)
     {
         if (!force && (isSubmittingProof || isUploadingProof)) return;
+        _proofModalSessionId++;
         showProofModal = false;
         submittingMeal = null;
         proofMediaUrl = null;
         proofNotes = null;
         proofErrorMessage = null;
+        isUploadingProof = false;
     }
 
     private async Task HandleProofFileUpload(Microsoft.AspNetCore.Components.Forms.InputFileChangeEventArgs e)
@@ -807,15 +870,41 @@
         var file = e.File;
         if (file == null) return;
 
+        if (string.IsNullOrWhiteSpace(file.ContentType) || !file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            proofErrorMessage = "Only image files (JPG, PNG, WEBP, GIF) are allowed.";
+            ShowToast(proofErrorMessage, isError: true);
+            return;
+        }
+
+        if (file.Size > MaxProofUploadBytes)
+        {
+            proofErrorMessage = "Meal photo size cannot exceed 5 MB.";
+            ShowToast(proofErrorMessage, isError: true);
+            return;
+        }
+
+        var sessionId = _proofModalSessionId;
         proofErrorMessage = null;
         isUploadingProof = true;
         try
         {
             var res = await FileUploadService.UploadAsync(file);
+            if (sessionId != _proofModalSessionId) return;
+
             if (res.Success && !string.IsNullOrWhiteSpace(res.Data))
             {
-                proofMediaUrl = res.Data;
-                ShowToast("Meal photo uploaded successfully!");
+                var safeUploaded = GetSafeMediaUrl(res.Data);
+                if (safeUploaded == null)
+                {
+                    proofErrorMessage = "Uploaded image URL is invalid.";
+                    ShowToast(proofErrorMessage, isError: true);
+                }
+                else
+                {
+                    proofMediaUrl = safeUploaded;
+                    ShowToast("Meal photo uploaded successfully!");
+                }
             }
             else
             {
@@ -823,20 +912,22 @@
                 ShowToast(proofErrorMessage, isError: true);
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            proofErrorMessage = $"Upload error: {ex.Message}";
+            if (sessionId != _proofModalSessionId) return;
+            proofErrorMessage = "Could not upload your meal photo. Please try again.";
             ShowToast(proofErrorMessage, isError: true);
         }
         finally
         {
-            isUploadingProof = false;
+            if (sessionId == _proofModalSessionId)
+                isUploadingProof = false;
         }
     }
 
     private async Task SubmitProofAsync()
     {
-        if (submittingMeal == null || isSubmittingProof) return;
+        if (submittingMeal == null || isSubmittingProof || isUploadingProof) return;
 
         proofErrorMessage = null;
         if (string.IsNullOrWhiteSpace(proofMediaUrl))
@@ -846,6 +937,7 @@
             return;
         }
 
+        var sessionId = _proofModalSessionId;
         isSubmittingProof = true;
         try
         {
@@ -854,10 +946,12 @@
                 MealPlanItemId = submittingMeal.MealPlanItemId,
                 LogDate = submittingMeal.ScheduledDate ?? CurrentDay?.ScheduledDate ?? BusinessToday,
                 MediaUrl = proofMediaUrl.Trim(),
-                Notes = string.IsNullOrWhiteSpace(proofNotes) ? null : proofNotes.Trim()
+                Notes = (proofNotes ?? string.Empty).Trim()
             };
 
             var res = await MealPlanService.RequestMealCompletionAsync(dto);
+            if (sessionId != _proofModalSessionId) return;
+
             if (res.Success && res.Data != null)
             {
                 submittingMeal.IsCompleted = false;
@@ -865,6 +959,14 @@
                 submittingMeal.MediaUrl = res.Data.MediaUrl;
                 submittingMeal.TraineeNotes = res.Data.Notes;
                 submittingMeal.MealCompletionLogId = res.Data.MealCompletionLogId;
+                submittingMeal.CoachFeedback = null;
+                submittingMeal.ReviewedAt = null;
+
+                if (mealPlan != null && res.Data.TotalMealsCount > 0)
+                {
+                    mealPlan.TotalMealsCount = res.Data.TotalMealsCount;
+                    mealPlan.CompletedMealsCount = res.Data.CompletedMealsCount;
+                }
 
                 ResetSubmitProofModal(force: true);
                 ShowToast("🎉 Meal proof submitted! Please wait for coach review.");
@@ -875,9 +977,10 @@
                 ShowToast(proofErrorMessage, isError: true);
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            proofErrorMessage = $"Error: {ex.Message}";
+            if (sessionId != _proofModalSessionId) return;
+            proofErrorMessage = "Could not submit your meal proof. Please try again.";
             ShowToast(proofErrorMessage, isError: true);
         }
         finally
@@ -894,16 +997,31 @@
 
     private void ShowToast(string message, bool isError = false)
     {
+        _toastCts?.Cancel();
+        _toastCts?.Dispose();
+        _toastCts = new System.Threading.CancellationTokenSource();
+        var token = _toastCts.Token;
+
         toastMessage = message;
         toastIsError = isError;
-        var version = ++_toastVersion;
         StateHasChanged();
-        _ = Task.Delay(3500).ContinueWith(_ =>
+        _ = HideToastAfterDelayAsync(token);
+    }
+
+    private async Task HideToastAfterDelayAsync(System.Threading.CancellationToken token)
+    {
+        try
         {
-            if (version != _toastVersion) return;
-            toastMessage = null;
-            InvokeAsync(StateHasChanged);
-        });
+            await Task.Delay(3500, token);
+            if (!token.IsCancellationRequested)
+            {
+                toastMessage = null;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (TaskCanceledException)
+        {
+        }
     }
 
     private (string badgeColor, string mealLabel) GetMealTypeBadge(string? mealType)

@@ -8,6 +8,7 @@ using FitSocial.Application.DTOs.Common;
 using FitSocial.Application.DTOs.Orders;
 using FitSocial.Application.Exceptions;
 using FitSocial.Application.Interfaces;
+using FitSocial.Domain.Constants;
 using FitSocial.Domain.Entities;
 using FitSocial.Domain.Interfaces;
 
@@ -15,6 +16,14 @@ namespace FitSocial.Application.Services;
 
 public class OrderService : IOrderService
 {
+    private static readonly HashSet<string> CoachVisibleOrderStatuses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        PaymentConstants.OrderStatusPaid,
+        PaymentConstants.OrderStatusActive,
+        PaymentConstants.OrderStatusCompleted,
+        PaymentConstants.OrderStatusRefundPending,
+        PaymentConstants.OrderStatusRefunded
+    };
     private readonly IOrderRepository _orderRepository;
     private readonly ITrainingPackageRepository _packageRepository;
     private readonly IUserRepository _userRepository;
@@ -125,20 +134,36 @@ public class OrderService : IOrderService
         CancellationToken cancellationToken = default,
         bool isAdmin = false)
     {
+        if (orderId == Guid.Empty)
+        {
+            throw new NotFoundException("Order not found.");
+        }
+
         var order = await _orderRepository.GetOrderByIdWithDetailsAsync(orderId, cancellationToken);
         if (order == null)
         {
             throw new NotFoundException("Order not found.");
         }
 
+        var isBuyer = currentUserId != Guid.Empty && order.BuyerId == currentUserId;
         var isOrderCoach = currentUserId != Guid.Empty && (
             order.CoachId == currentUserId
             || (order.OrderDetails != null && order.OrderDetails.Any(od => od.Package != null && od.Package.CoachId == currentUserId)));
 
         // Authorization: only the buyer, package coach, or admin can view the order
-        if (!isAdmin && order.BuyerId != currentUserId && !isOrderCoach)
+        if (!isAdmin && !isBuyer && !isOrderCoach)
         {
             throw new ForbiddenException("You do not have access to view this order.");
+        }
+
+        // Coach (when not buyer/admin) should only access orders that have completed payment (prevents PII/BuyerEmail leak on unpaid/cancelled draft orders)
+        if (!isAdmin && !isBuyer && isOrderCoach)
+        {
+            var status = order.OrderStatus?.Trim();
+            if (string.IsNullOrEmpty(status) || !CoachVisibleOrderStatuses.Contains(status))
+            {
+                throw new ForbiddenException("You do not have access to view this order.");
+            }
         }
 
         return ApiResponseDto<OrderDto>.Ok(MapToOrderDto(order));
@@ -458,29 +483,38 @@ public class OrderService : IOrderService
 
     private static OrderDto MapToOrderDto(Order o)
     {
+        var details = o.OrderDetails ?? Enumerable.Empty<OrderDetail>();
+        var orderCoachName = !string.IsNullOrWhiteSpace(o.Coach?.Coach?.FullName)
+            ? o.Coach!.Coach!.FullName
+            : details.Select(d => d.CoachName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+
         return new OrderDto
         {
             OrderId = o.OrderId,
             BuyerId = o.BuyerId,
-            BuyerName = o.Buyer?.FullName ?? o.Buyer?.Email,
+            BuyerName = !string.IsNullOrWhiteSpace(o.Buyer?.FullName) ? o.Buyer!.FullName : o.Buyer?.Email,
             BuyerEmail = o.Buyer?.Email,
             CoachId = o.CoachId,
-            CoachName = o.Coach?.Coach?.FullName ?? o.OrderDetails.FirstOrDefault()?.CoachName,
+            CoachName = orderCoachName,
             TotalAmount = o.TotalAmount,
             OrderStatus = o.OrderStatus,
             OrderType = o.OrderType,
             CreatedAt = o.CreatedAt,
-            Details = o.OrderDetails.Select(d => new OrderDetailDto
+            Details = details.Select(d => new OrderDetailDto
             {
                 OrderDetailsId = d.OrderDetailsId,
                 OrderId = d.OrderId,
                 PackageId = d.PackageId,
                 CoachSubscriptionPlansId = d.CoachSubscriptionPlansId,
-                PackageTitle = d.PackageTitle ?? d.Package?.Title,
+                PackageTitle = !string.IsNullOrWhiteSpace(d.PackageTitle) ? d.PackageTitle : d.Package?.Title,
                 PackageDurationDays = d.PackageDurationDays ?? d.Package?.DurationDays,
-                CoachName = d.CoachName,
-                PackagePrice = d.PackagePrice,
-                PackageType = d.PackageType,
+                CoachName = !string.IsNullOrWhiteSpace(d.CoachName)
+                    ? d.CoachName
+                    : (!string.IsNullOrWhiteSpace(o.Coach?.Coach?.FullName)
+                        ? o.Coach!.Coach!.FullName
+                        : d.Package?.Coach?.Coach?.FullName),
+                PackagePrice = d.PackagePrice ?? d.Package?.Price,
+                PackageType = !string.IsNullOrWhiteSpace(d.PackageType) ? d.PackageType : (d.Package?.PackageType ?? "BOTH"),
                 CreatedAt = d.CreatedAt
             }).ToList()
         };

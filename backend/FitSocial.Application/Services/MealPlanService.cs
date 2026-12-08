@@ -7,6 +7,7 @@ using FitSocial.Application.DTOs.MealPlan;
 using FitSocial.Application.Exceptions;
 using FitSocial.Application.Helpers;
 using FitSocial.Application.Interfaces;
+using FitSocial.Domain.Constants;
 using FitSocial.Domain.Entities;
 using FitSocial.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -34,6 +35,47 @@ public class MealPlanService : IMealPlanService
     private static void ValidateOrderStatusForTraineeAccess(Order? order)
         => PlanScheduleHelper.ValidateOrderStatusForTraineeAccess(order, "meal plan");
 
+    private static void ValidateOrderStatusForTraineeWriteAccess(Order? order)
+    {
+        ValidateOrderStatusForTraineeAccess(order);
+
+        if (order == null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(order.OrderStatus))
+        {
+            throw new ForbiddenException("Meal plan completion cannot be modified for an order without a valid status.");
+        }
+
+        if (string.Equals(order.OrderStatus.Trim(), PaymentConstants.OrderStatusRefundPending, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ForbiddenException("Cannot modify meal completion while a refund request is pending for this order.");
+        }
+    }
+
+    private static bool IsTraineeAccessiblePlanStatus(string? status)
+    {
+        var normalized = status?.Trim().ToUpperInvariant();
+        return normalized is "ACTIVE" or "PUBLISHED" or "COMPLETED";
+    }
+
+    private static bool IsSafeHttpsMediaUrl(string? url) =>
+        !string.IsNullOrWhiteSpace(url)
+        && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+
+    private static string TruncateNotificationDescription(string text, int maxLength = 500)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
+        {
+            return text;
+        }
+
+        return text[..(maxLength - 3)] + "...";
+    }
+
     public async Task<TraineeMealPlanDto?> GetTraineeMealPlanAsync(
         Guid traineeId,
         Guid orderDetailsId,
@@ -54,12 +96,18 @@ public class MealPlanService : IMealPlanService
                 }
                 ValidateOrderStatusForTraineeAccess(od.Order);
 
+                var odPackageType = od.PackageType ?? od.Package?.PackageType ?? "BOTH";
+                if (string.Equals(odPackageType, "WORKOUT", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ValidationException("This package is WORKOUT only and does not include a meal plan.");
+                }
+
                 return new TraineeMealPlanDto
                 {
                     MealPlanId = Guid.Empty,
                     OrderDetailsId = orderDetailsId,
                     PackageTitle = od.PackageTitle ?? od.Package?.Title ?? "Training Package",
-                    PackageType = od.PackageType ?? od.Package?.PackageType ?? "BOTH",
+                    PackageType = odPackageType,
                     CoachId = od.Order.CoachId ?? od.Package?.CoachId ?? Guid.Empty,
                     CoachName = od.CoachName ?? od.Package?.Coach?.Coach?.FullName ?? "Your Coach",
                     Status = "PENDING_COACH"
@@ -75,17 +123,21 @@ public class MealPlanService : IMealPlanService
         }
         ValidateOrderStatusForTraineeAccess(plan.OrderDetails?.Order);
 
-        var isDraftOrPending = string.Equals(plan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(plan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase);
-        if (isDraftOrPending)
+        var planPackageType = plan.OrderDetails?.PackageType ?? plan.OrderDetails?.Package?.PackageType ?? "BOTH";
+        if (string.Equals(planPackageType, "WORKOUT", StringComparison.OrdinalIgnoreCase))
         {
-            var draftDto = MapToDto(plan, traineeId);
-            draftDto.Weeks = new List<MealPlanWeekDto>();
-            draftDto.TotalMealsCount = 0;
-            draftDto.CompletedMealsCount = 0;
-            draftDto.MissedMealsCount = 0;
-            draftDto.AdherenceRate = 0;
-            return draftDto;
+            throw new ValidationException("This package is WORKOUT only and does not include a meal plan.");
+        }
+
+        if (!IsTraineeAccessiblePlanStatus(plan.Status))
+        {
+            var hiddenPlanDto = MapToDto(plan, traineeId);
+            hiddenPlanDto.Weeks = new List<MealPlanWeekDto>();
+            hiddenPlanDto.TotalMealsCount = 0;
+            hiddenPlanDto.CompletedMealsCount = 0;
+            hiddenPlanDto.MissedMealsCount = 0;
+            hiddenPlanDto.AdherenceRate = 0;
+            return hiddenPlanDto;
         }
 
         await BackfillIncompleteLogsAsync(plan, traineeId, ct);
@@ -501,7 +553,7 @@ public class MealPlanService : IMealPlanService
 
         var businessToday = GetBusinessToday();
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-        var created = false;
+        var pendingAdds = new List<(MealPlanItem Item, MealCompletionLog Log)>();
 
         foreach (var item in plan.MealPlanItems ?? new List<MealPlanItem>())
         {
@@ -528,20 +580,23 @@ public class MealPlanService : IMealPlanService
             };
 
             await _mealPlanRepository.AddMealLogAsync(newLog, ct);
-            item.MealCompletionLogs ??= new List<MealCompletionLog>();
-            item.MealCompletionLogs.Add(newLog);
-            created = true;
+            pendingAdds.Add((item, newLog));
         }
 
-        if (created)
+        if (pendingAdds.Count > 0)
         {
             try
             {
                 await _unitOfWork.SaveChangesAsync(ct);
+                foreach (var (item, log) in pendingAdds)
+                {
+                    item.MealCompletionLogs ??= new List<MealCompletionLog>();
+                    item.MealCompletionLogs.Add(log);
+                }
             }
             catch (DbUpdateException)
             {
-                // Concurrent backfill inserted logs for the same day/trainee; safe to continue.
+                // Concurrent backfill inserted logs for the same day/trainee; safe to continue without mutating in-memory items.
             }
         }
     }
@@ -564,6 +619,9 @@ public class MealPlanService : IMealPlanService
         if (mediaUrl.Length > 500)
             throw new ValidationException("MediaUrl cannot exceed 500 characters.");
 
+        if (!IsSafeHttpsMediaUrl(mediaUrl))
+            throw new ValidationException("MediaUrl must be a valid HTTPS URL.");
+
         if (!string.IsNullOrWhiteSpace(dto.Notes) && dto.Notes.Length > 300)
             throw new ValidationException("Notes cannot exceed 300 characters.");
 
@@ -575,13 +633,10 @@ public class MealPlanService : IMealPlanService
         if (!orderBuyerId.HasValue || orderBuyerId.Value != traineeId)
             throw new ForbiddenException("You are not authorized to submit completion for this meal.");
 
-        ValidateOrderStatusForTraineeAccess(item.MealPlan?.OrderDetails?.Order);
+        ValidateOrderStatusForTraineeWriteAccess(item.MealPlan?.OrderDetails?.Order);
 
         var parentPlan = item.MealPlan;
-        if (parentPlan != null &&
-            (string.Equals(parentPlan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
-             || string.Equals(parentPlan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
-             || string.Equals(parentPlan.Status, "DELETED", StringComparison.OrdinalIgnoreCase)))
+        if (parentPlan != null && !IsTraineeAccessiblePlanStatus(parentPlan.Status))
         {
             throw new BusinessException("This meal plan is not active yet.");
         }
@@ -603,6 +658,7 @@ public class MealPlanService : IMealPlanService
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         Guid logId;
         var savedNotes = dto.Notes?.Trim();
+        var normalizedNotes = string.IsNullOrWhiteSpace(savedNotes) ? null : savedNotes;
 
         if (existingLog != null)
         {
@@ -611,7 +667,7 @@ public class MealPlanService : IMealPlanService
 
             existingLog.Status = "PENDING_REVIEW";
             existingLog.MediaUrl = mediaUrl;
-            if (savedNotes != null) existingLog.Notes = savedNotes;
+            if (dto.Notes != null) existingLog.Notes = normalizedNotes;
             existingLog.CoachFeedback = null;
             existingLog.ReviewedBy = null;
             existingLog.ReviewedAt = null;
@@ -628,7 +684,7 @@ public class MealPlanService : IMealPlanService
                 LogDate = scheduledDate ?? now,
                 Status = "PENDING_REVIEW",
                 MediaUrl = mediaUrl,
-                Notes = savedNotes,
+                Notes = normalizedNotes,
                 CreatedAt = now
             };
             await _mealPlanRepository.AddMealLogAsync(newLog, ct);
@@ -637,25 +693,41 @@ public class MealPlanService : IMealPlanService
 
         await _unitOfWork.SaveChangesAsync(ct);
 
+        var effectiveNotes = existingLog != null ? existingLog.Notes : normalizedNotes;
+
         if (_notifications != null && parentPlan != null && parentPlan.CoachId != Guid.Empty)
         {
-            var traineeName = parentPlan.OrderDetails?.Order?.Buyer?.FullName ?? "Trainee";
-            var packageTitle = parentPlan.OrderDetails?.PackageTitle ?? parentPlan.OrderDetails?.Package?.Title ?? parentPlan.Title ?? "Meal Package";
-            var mealLabel = item.MealType ?? "Meal";
-
-            await _notifications.AddAsync(new Notification
+            try
             {
-                Id = Guid.NewGuid(),
-                UserId = parentPlan.CoachId,
-                ActorId = traineeId,
-                ReferenceId = parentPlan.MealPlanId,
-                Type = "MEAL_COMPLETION_REQUESTED",
-                Description = $"Trainee {traineeName} submitted a photo proof for {mealLabel} (Week {item.WeekNumber ?? 1}, Day {item.DayNumber ?? 1}) in package \"{packageTitle}\".",
-                IsRead = false,
-                CreatedAt = DateTime.UtcNow
-            }, ct);
+                var traineeName = parentPlan.OrderDetails?.Order?.Buyer?.FullName ?? "Trainee";
+                var packageTitle = parentPlan.OrderDetails?.PackageTitle ?? parentPlan.OrderDetails?.Package?.Title ?? parentPlan.Title ?? "Meal Package";
+                var mealLabel = item.MealType ?? "Meal";
+                var description = $"Trainee {traineeName} submitted a photo proof for {mealLabel} (Week {item.WeekNumber ?? 1}, Day {item.DayNumber ?? 1}) in package \"{packageTitle}\".";
+                if (description.Length > 450)
+                    description = description[..450];
 
-            await _unitOfWork.SaveChangesAsync(ct);
+                await _notifications.AddAsync(new Notification
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = parentPlan.CoachId,
+                    ActorId = traineeId,
+                    ReferenceId = parentPlan.MealPlanId,
+                    Type = "MEAL_COMPLETION_REQUESTED",
+                    Description = description,
+                    IsRead = false,
+                    CreatedAt = DateTime.UtcNow
+                }, ct);
+
+                await _unitOfWork.SaveChangesAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Notification failure must not break already-committed meal proof submission.
+            }
         }
 
         var refreshed = parentPlan?.OrderDetailsId != null
@@ -670,7 +742,7 @@ public class MealPlanService : IMealPlanService
             MealCompletionLogId = logId,
             CompletedAt = null,
             Status = "PENDING_REVIEW",
-            Notes = savedNotes,
+            Notes = effectiveNotes,
             MediaUrl = mediaUrl,
             TotalMealsCount = mapped?.TotalMealsCount ?? 0,
             CompletedMealsCount = mapped?.CompletedMealsCount ?? 0,
@@ -703,13 +775,10 @@ public class MealPlanService : IMealPlanService
         if (!orderBuyerId.HasValue || orderBuyerId.Value != traineeId)
             throw new ForbiddenException("You are not authorized to update this meal.");
 
-        ValidateOrderStatusForTraineeAccess(item.MealPlan?.OrderDetails?.Order);
+        ValidateOrderStatusForTraineeWriteAccess(item.MealPlan?.OrderDetails?.Order);
 
         var parentPlan = item.MealPlan;
-        if (parentPlan != null &&
-            (string.Equals(parentPlan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
-             || string.Equals(parentPlan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
-             || string.Equals(parentPlan.Status, "DELETED", StringComparison.OrdinalIgnoreCase)))
+        if (parentPlan != null && !IsTraineeAccessiblePlanStatus(parentPlan.Status))
         {
             throw new BusinessException("This meal plan is not active yet.");
         }
@@ -808,7 +877,12 @@ public class MealPlanService : IMealPlanService
         if (!orderBuyerId.HasValue || orderBuyerId.Value != dto.TraineeId)
             throw new ForbiddenException("You are not authorized to review meals for this trainee.");
 
-        ValidateOrderStatusForTraineeAccess(parentPlan.OrderDetails?.Order);
+        ValidateOrderStatusForTraineeWriteAccess(parentPlan.OrderDetails?.Order);
+
+        if (!IsTraineeAccessiblePlanStatus(parentPlan.Status))
+        {
+            throw new BusinessException("This meal plan is not active.");
+        }
 
         var existingLog = await _mealPlanRepository.GetMealLogAsync(dto.MealPlanItemId, dto.TraineeId, ct);
         if (existingLog == null || string.Equals(existingLog.Status, "INCOMPLETE", StringComparison.OrdinalIgnoreCase))
@@ -822,51 +896,112 @@ public class MealPlanService : IMealPlanService
         }
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-        existingLog.Status = normalizedDecision;
-        existingLog.CoachFeedback = feedback;
-        existingLog.ReviewedBy = coachId;
-        existingLog.ReviewedAt = now;
+        TraineeMealPlanDto? mapped = null;
+        bool planJustCompleted = false;
 
-        await _unitOfWork.SaveChangesAsync(ct);
+        await _unitOfWork.BeginTransactionAsync(ct);
+        try
+        {
+            existingLog.Status = normalizedDecision;
+            existingLog.CoachFeedback = feedback;
+            existingLog.ReviewedBy = coachId;
+            existingLog.ReviewedAt = now;
+
+            await _unitOfWork.SaveChangesAsync(ct);
+
+            var refreshed = parentPlan.OrderDetailsId.HasValue
+                ? await _mealPlanRepository.GetMealPlanByOrderDetailsAsync(parentPlan.OrderDetailsId.Value, ct)
+                : null;
+            mapped = refreshed != null ? MapToDto(refreshed, dto.TraineeId) : null;
+
+            if (mapped != null)
+            {
+                bool isPlanFullyCompleted = mapped.TotalMealsCount > 0 && mapped.CompletedMealsCount >= mapped.TotalMealsCount;
+                if (isPlanFullyCompleted && !string.Equals(parentPlan.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+                {
+                    parentPlan.Status = "COMPLETED";
+                    parentPlan.UpdatedAt = now;
+                    planJustCompleted = true;
+                }
+                else if (!isPlanFullyCompleted && string.Equals(parentPlan.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+                {
+                    parentPlan.Status = "ACTIVE";
+                    parentPlan.UpdatedAt = now;
+                }
+            }
+
+            await _unitOfWork.CommitTransactionAsync(ct);
+        }
+        catch
+        {
+            await _unitOfWork.RollbackTransactionAsync(ct);
+            throw;
+        }
 
         if (_notifications != null)
         {
-            var coachName = parentPlan.Coach?.Coach?.FullName ?? "Coach";
-            var mealLabel = item.MealType ?? "Meal";
-            var isApproved = normalizedDecision == "COMPLETED";
-
-            var notifDesc = isApproved
-                ? (string.IsNullOrWhiteSpace(feedback)
-                    ? $"Coach {coachName} approved your meal \"{mealLabel}\"."
-                    : $"Coach {coachName} approved your meal \"{mealLabel}\". Feedback: \"{feedback}\"")
-                : $"Coach {coachName} reviewed your meal \"{mealLabel}\" as incomplete. Feedback: \"{feedback}\"";
-
-            await _notifications.AddAsync(new Notification
+            try
             {
-                Id = Guid.NewGuid(),
-                UserId = dto.TraineeId,
-                ActorId = coachId,
-                ReferenceId = parentPlan.MealPlanId,
-                Type = isApproved ? "MEAL_APPROVED" : "MEAL_REJECTED",
-                Description = notifDesc,
-                IsRead = false,
-                CreatedAt = DateTime.UtcNow
-            }, ct);
+                var coachName = parentPlan.Coach?.Coach?.FullName ?? "Coach";
+                var mealLabel = item.MealType ?? "Meal";
+                var isApproved = normalizedDecision == "COMPLETED";
 
-            await _unitOfWork.SaveChangesAsync(ct);
+                var notifDesc = isApproved
+                    ? (string.IsNullOrWhiteSpace(feedback)
+                        ? $"Coach {coachName} approved your meal \"{mealLabel}\"."
+                        : $"Coach {coachName} approved your meal \"{mealLabel}\". Feedback: \"{feedback}\"")
+                    : $"Coach {coachName} reviewed your meal \"{mealLabel}\" as incomplete. Feedback: \"{feedback}\"";
+
+                await _notifications.AddAsync(new Notification
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = dto.TraineeId,
+                    ActorId = coachId,
+                    ReferenceId = parentPlan.MealPlanId,
+                    Type = isApproved ? "MEAL_APPROVED" : "MEAL_REJECTED",
+                    Description = TruncateNotificationDescription(notifDesc),
+                    IsRead = false,
+                    CreatedAt = DateTime.UtcNow
+                }, ct);
+
+                if (planJustCompleted)
+                {
+                    var planTitle = parentPlan.OrderDetails?.PackageTitle
+                                    ?? parentPlan.OrderDetails?.Package?.Title
+                                    ?? parentPlan.Title
+                                    ?? "Meal Plan";
+                    await _notifications.AddAsync(new Notification
+                    {
+                        Id = Guid.NewGuid(),
+                        UserId = dto.TraineeId,
+                        ActorId = coachId,
+                        ReferenceId = parentPlan.MealPlanId,
+                        Type = "MEAL_PLAN_COMPLETED",
+                        Description = TruncateNotificationDescription(
+                            $"Congratulations! You have completed 100% of meal plan \"{planTitle}\"."),
+                        IsRead = false,
+                        CreatedAt = DateTime.UtcNow
+                    }, ct);
+                }
+
+                await _unitOfWork.SaveChangesAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Notification failure must not break already-committed meal review.
+            }
         }
-
-        var refreshed = parentPlan.OrderDetailsId != null
-            ? await _mealPlanRepository.GetMealPlanByOrderDetailsAsync(parentPlan.OrderDetailsId.Value, ct)
-            : null;
-        var mapped = refreshed != null ? MapToDto(refreshed, dto.TraineeId) : null;
 
         return new MealCompletionResultDto
         {
             MealPlanItemId = dto.MealPlanItemId,
             IsCompleted = normalizedDecision == "COMPLETED",
             MealCompletionLogId = existingLog.MealCompletionLogId,
-            CompletedAt = normalizedDecision == "COMPLETED" ? existingLog.CreatedAt : null,
+            CompletedAt = normalizedDecision == "COMPLETED" ? existingLog.ReviewedAt : null,
             Status = normalizedDecision,
             Notes = existingLog.Notes,
             MediaUrl = existingLog.MediaUrl,
@@ -913,6 +1048,12 @@ public class MealPlanService : IMealPlanService
         }
 
         ValidateOrderStatusForTraineeAccess(plan.OrderDetails?.Order);
+
+        var planPackageType = plan.OrderDetails?.PackageType ?? plan.OrderDetails?.Package?.PackageType ?? "BOTH";
+        if (string.Equals(planPackageType, "WORKOUT", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ValidationException("This package is WORKOUT only and does not include a meal plan.");
+        }
 
         var buyer = plan.OrderDetails?.Order?.Buyer;
         var buyerUserId = buyer?.UserId ?? plan.OrderDetails?.Order?.BuyerId;
@@ -1113,5 +1254,12 @@ public class MealPlanService : IMealPlanService
     }
 
     private static DateTime? ResolveScheduledDate(DateTime? planStartDate, DateTime? planEndDate, short weekNumber, short dayNumber)
-        => PlanScheduleHelper.ResolveScheduledDate(planStartDate, planEndDate, weekNumber, dayNumber);
+    {
+        if (weekNumber < 1 || dayNumber < 1 || dayNumber > 7)
+        {
+            return null;
+        }
+
+        return PlanScheduleHelper.ResolveScheduledDate(planStartDate, planEndDate, weekNumber, dayNumber);
+    }
 }

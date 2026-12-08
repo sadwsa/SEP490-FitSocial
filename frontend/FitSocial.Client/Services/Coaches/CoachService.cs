@@ -145,6 +145,28 @@ public class CoachService : ICoachService
             $"{BaseEndpoint}/applications/{coachId}/certificates/{certificateId}/review", request);
     }
    
+    private static readonly List<BankItemDto> FallbackVietnameseBanks = new()
+    {
+        new BankItemDto { Id = 1, Name = "Ngân hàng TMCP Á Châu", Code = "ACB", Bin = "970416", ShortName = "ACB" },
+        new BankItemDto { Id = 2, Name = "Ngân hàng Nông nghiệp và Phát triển Nông thôn Việt Nam", Code = "VBA", Bin = "970405", ShortName = "Agribank" },
+        new BankItemDto { Id = 3, Name = "Ngân hàng TMCP Đầu tư và Phát triển Việt Nam", Code = "BIDV", Bin = "970418", ShortName = "BIDV" },
+        new BankItemDto { Id = 4, Name = "Ngân hàng TMCP Xuất Nhập khẩu Việt Nam", Code = "EIB", Bin = "970431", ShortName = "Eximbank" },
+        new BankItemDto { Id = 5, Name = "Ngân hàng TMCP Phát triển Thành phố Hồ Chí Minh", Code = "HDB", Bin = "970437", ShortName = "HDBank" },
+        new BankItemDto { Id = 6, Name = "Ngân hàng TMCP Lộc Phát Việt Nam", Code = "LPB", Bin = "970449", ShortName = "LPBank" },
+        new BankItemDto { Id = 7, Name = "Ngân hàng TMCP Quân đội", Code = "MB", Bin = "970422", ShortName = "MBBank" },
+        new BankItemDto { Id = 8, Name = "Ngân hàng TMCP Hàng Hải", Code = "MSB", Bin = "970426", ShortName = "MSB" },
+        new BankItemDto { Id = 9, Name = "Ngân hàng TMCP Phương Đông", Code = "OCB", Bin = "970448", ShortName = "OCB" },
+        new BankItemDto { Id = 10, Name = "Ngân hàng TMCP Sài Gòn Thương Tín", Code = "STB", Bin = "970403", ShortName = "Sacombank" },
+        new BankItemDto { Id = 11, Name = "Ngân hàng TMCP Đông Nam Á", Code = "SEAB", Bin = "970440", ShortName = "SeABank" },
+        new BankItemDto { Id = 12, Name = "Ngân hàng TMCP Sài Gòn - Hà Nội", Code = "SHB", Bin = "970443", ShortName = "SHB" },
+        new BankItemDto { Id = 13, Name = "Ngân hàng TMCP Kỹ thương Việt Nam", Code = "TCB", Bin = "970407", ShortName = "Techcombank" },
+        new BankItemDto { Id = 14, Name = "Ngân hàng TMCP Tiên Phong", Code = "TPB", Bin = "970423", ShortName = "TPBank" },
+        new BankItemDto { Id = 15, Name = "Ngân hàng TMCP Quốc tế Việt Nam", Code = "VIB", Bin = "970441", ShortName = "VIB" },
+        new BankItemDto { Id = 16, Name = "Ngân hàng TMCP Ngoại thương Việt Nam", Code = "VCB", Bin = "970436", ShortName = "Vietcombank" },
+        new BankItemDto { Id = 17, Name = "Ngân hàng TMCP Công thương Việt Nam", Code = "ICB", Bin = "970415", ShortName = "VietinBank" },
+        new BankItemDto { Id = 18, Name = "Ngân hàng TMCP Việt Nam Thịnh Vượng", Code = "VPB", Bin = "970432", ShortName = "VPBank" }
+    };
+
     public async Task<List<BankItemDto>> GetVietnameseBanksAsync()
     {
         if (_cachedBanks != null && _cachedBanks.Any())
@@ -162,11 +184,11 @@ public class CoachService : ICoachService
                 return _cachedBanks;
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            Console.WriteLine($"Error fetching banks: {ex.Message}");
+            // Fall back to curated offline NAPAS bank list so the payout form stays usable if VietQR is unreachable.
         }
 
-        return new List<BankItemDto>();
+        return FallbackVietnameseBanks.OrderBy(b => b.ShortName).ToList();
     }
 }

@@ -149,7 +149,9 @@
                             var isRefunded = enrollmentStatus == "REFUNDED";
                             var isRefundPending = enrollmentStatus == "REFUND_PENDING";
                             var isRefundRejected = string.Equals(pkg.RefundStatus, "REJECTED", StringComparison.OrdinalIgnoreCase);
-                            var isWorkoutReady = pkg.OrderDetailsId.HasValue && IsPlanStatusActive(pkg.PlanStatus);
+                            var isWorkoutReady = pkg.OrderDetailsId.HasValue
+                                               && pkg.TrainingPlanId.HasValue
+                                               && IsPlanStatusActive(pkg.PlanStatus);
                             var isMealReady = pkg.OrderDetailsId.HasValue
                                            && pkg.MealPlanId.HasValue
                                            && IsPlanStatusActive(pkg.MealPlanStatus);
@@ -245,7 +247,7 @@
                                     </div>
                                 </div>
                                 <div class="flex flex-wrap items-center gap-2 mt-4 pt-4 border-t border-gray-100">
-                                    @if (!isRefunded)
+                                    @if (!isRefunded && !isRefundPending)
                                     {
                                         <!-- Start Workout Button (Only if package contains Workout) -->
                                         @if (pkg.PackageType != "MEAL")
@@ -343,7 +345,7 @@
                                             Refund Rejected
                                         </span>
                                     }
-                                    else if (pkg.OrderId.HasValue && pkg.OrderId.Value != Guid.Empty && enrollmentStatus != "EXPIRED")
+                                    else if (pkg.OrderId.HasValue && pkg.OrderId.Value != Guid.Empty && enrollmentStatus != "EXPIRED" && enrollmentStatus != "COMPLETED")
                                     {
                                         <button type="button" @onclick="() => HandleRefundClick(pkg)" disabled="@isCheckingBankAccount" title="Request Refund" class="px-3 py-2 bg-gray-100 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 border border-gray-200 text-gray-600 text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs">
                                             <svg class="w-3.5 h-3.5 shrink-0 text-rose-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -391,6 +393,21 @@
 {
     var detailStatus = GetEffectiveEnrollmentStatus(selectedDetailPackage);
     var detailBadge = GetStatusBadge(detailStatus);
+    var isDetailRefunded = detailStatus == "REFUNDED";
+    var isDetailRefundPending = detailStatus == "REFUND_PENDING";
+    var isDetailWorkoutReady = selectedDetailPackage.OrderDetailsId.HasValue
+                            && selectedDetailPackage.TrainingPlanId.HasValue
+                            && IsPlanStatusActive(selectedDetailPackage.PlanStatus);
+    var isDetailMealReady = selectedDetailPackage.OrderDetailsId.HasValue
+                         && selectedDetailPackage.MealPlanId.HasValue
+                         && IsPlanStatusActive(selectedDetailPackage.MealPlanStatus);
+    var rawHeroImage = !string.IsNullOrWhiteSpace(selectedDetailPackage.ThumbnailUrl)
+        ? selectedDetailPackage.ThumbnailUrl
+        : selectedDetailPackage.ImageUrls?.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u));
+    var safeHeroImage = !string.IsNullOrWhiteSpace(rawHeroImage)
+                     && (rawHeroImage.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || rawHeroImage.StartsWith("/"))
+        ? rawHeroImage
+        : null;
     <div class="fixed inset-0 bg-black/60 backdrop-blur-xs z-[100] flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl shadow-2xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95">
             <!-- Modal Header -->
@@ -411,10 +428,10 @@
             </div>
 
             <!-- Media / Thumbnail -->
-            @if (selectedDetailPackage.ImageUrls != null && selectedDetailPackage.ImageUrls.Any())
+            @if (safeHeroImage != null)
             {
                 <div class="rounded-xl overflow-hidden mb-4 max-h-56 bg-gray-100 border border-gray-100">
-                    <img src="@selectedDetailPackage.ThumbnailUrl" alt="@selectedDetailPackage.Title" class="w-full h-56 object-cover" />
+                    <img src="@safeHeroImage" alt="@selectedDetailPackage.Title" class="w-full h-56 object-cover" />
                 </div>
             }
 
@@ -456,6 +473,10 @@
                         {
                             <span class="font-bold text-emerald-600">Active (@selectedDetailPackage.RemainingDays.Value day(s) left)</span>
                         }
+                        else if (detailStatus == "ACTIVE")
+                        {
+                            <span class="font-bold text-emerald-600">Active</span>
+                        }
                         else if (detailStatus == "EXPIRED")
                         {
                             <span class="font-bold text-rose-600">Expired</span>
@@ -464,9 +485,17 @@
                         {
                             <span class="font-bold text-blue-600">Completed</span>
                         }
+                        else if (detailStatus == "REFUND_PENDING")
+                        {
+                            <span class="font-bold text-amber-600">Refund Pending</span>
+                        }
+                        else if (detailStatus == "REFUNDED")
+                        {
+                            <span class="font-bold text-purple-600">Refunded</span>
+                        }
                         else
                         {
-                            <span class="font-bold text-gray-700">@detailStatus</span>
+                            <span class="font-bold text-gray-700">@(detailBadge?.Label ?? detailStatus)</span>
                         }
                     </div>
                 </div>
@@ -508,6 +537,44 @@
                 </span>
             </div>
 
+            @if (!isDetailRefunded && !isDetailRefundPending && selectedDetailPackage.OrderDetailsId.HasValue)
+            {
+                <div class="mb-4 flex flex-wrap items-center gap-2">
+                    @if (selectedDetailPackage.PackageType != "MEAL")
+                    {
+                        @if (isDetailWorkoutReady)
+                        {
+                            <a href="/training-packages/workout/@selectedDetailPackage.OrderDetailsId"
+                               class="px-3 py-1.5 bg-[#FF5500] hover:bg-orange-600 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5">
+                                <span>Start Workout</span>
+                            </a>
+                        }
+                        else
+                        {
+                            <span class="px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-700 text-xs font-semibold rounded-xl">
+                                Workout Pending
+                            </span>
+                        }
+                    }
+                    @if (selectedDetailPackage.PackageType != "WORKOUT")
+                    {
+                        @if (isDetailMealReady)
+                        {
+                            <a href="/training-packages/meal-plan/@selectedDetailPackage.OrderDetailsId"
+                               class="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold rounded-xl transition flex items-center gap-1.5">
+                                <span>Meal Plan</span>
+                            </a>
+                        }
+                        else
+                        {
+                            <span class="px-3 py-1.5 bg-emerald-50/60 border border-emerald-200/80 text-emerald-700 text-xs font-semibold rounded-xl">
+                                Meal Plan Pending
+                            </span>
+                        }
+                    }
+                </div>
+            }
+
             @if (!string.IsNullOrWhiteSpace(selectedDetailPackage.TargetAudience))
             {
                 <div class="mb-4 bg-orange-50/50 border border-orange-100 rounded-xl p-3 flex items-start gap-2 text-xs">
@@ -536,10 +603,11 @@
                     <span class="text-xs font-bold text-gray-800">Your Review Status</span>
                     @if (selectedDetailPackage.HasReviewed)
                     {
+                        var ratingValue = selectedDetailPackage.UserRating ?? 0;
                         <div class="flex items-center gap-1 text-yellow-400">
                             @for (int i = 1; i <= 5; i++)
                             {
-                                <svg class="w-4 h-4 @(i <= selectedDetailPackage.UserRating ? "fill-current" : "text-gray-200 fill-current")" viewBox="0 0 20 20">
+                                <svg class="w-4 h-4 @(i <= ratingValue ? "fill-current" : "text-gray-200 fill-current")" viewBox="0 0 20 20">
                                     <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path>
                                 </svg>
                             }
@@ -557,9 +625,16 @@
                         <div class="flex flex-wrap gap-2 mt-2">
                             @foreach (var url in selectedDetailPackage.UserReviewImageUrls)
                             {
-                                <a href="@url" target="_blank" class="block w-14 h-14 rounded-lg overflow-hidden border border-gray-200 hover:opacity-90 transition">
-                                    <img src="@url" alt="review photo" class="w-full h-full object-cover" />
-                                </a>
+                                var safeUrl = !string.IsNullOrWhiteSpace(url) &&
+                                              url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                                    ? url
+                                    : null;
+                                if (safeUrl != null)
+                                {
+                                    <a href="@safeUrl" target="_blank" rel="noopener noreferrer" class="block w-14 h-14 rounded-lg overflow-hidden border border-gray-200 hover:opacity-90 transition">
+                                        <img src="@safeUrl" alt="review photo" class="w-full h-full object-cover" />
+                                    </a>
+                                }
                             }
                         </div>
                     }
@@ -571,9 +646,13 @@
                             </button>
                         </div>
                     }
-                    else
+                    else if (selectedDetailPackage.IsReviewEdited)
                     {
                         <p class="text-[11px] text-gray-400 mt-1 italic">@(!string.IsNullOrWhiteSpace(selectedDetailPackage.CannotReviewReason) ? selectedDetailPackage.CannotReviewReason : "Review edited once (Maximum 1 edit reached)")</p>
+                    }
+                    else
+                    {
+                        <p class="text-[11px] text-amber-700 mt-1 italic">@(!string.IsNullOrWhiteSpace(selectedDetailPackage.CannotReviewReason) ? selectedDetailPackage.CannotReviewReason : "This review can no longer be edited.")</p>
                     }
                 }
                 else
@@ -639,6 +718,10 @@
                     <span class="text-xs text-amber-800 font-medium">Notice: You can only edit this review <strong>once</strong>. After saving, you will not be able to modify it again.</span>
                 </div>
             }
+            else
+            {
+                <p class="text-[11px] text-gray-500 text-center -mt-2 mb-4">Note: After submitting, you can edit your review once.</p>
+            }
 
             @if (!string.IsNullOrEmpty(reviewErrorMessage))
             {
@@ -663,15 +746,19 @@
 
                 <!-- Nhập bình luận -->
                 <div class="mb-6">
-                    <label class="block text-xs font-bold text-gray-700 mb-1">Your experience:</label>
-                    <InputTextArea @bind-Value="reviewDto.Comment" rows="4" class="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-400 resize-none text-sm" placeholder="Tell us how effective this package was for your training..."></InputTextArea>
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="block text-xs font-bold text-gray-700">Your experience:</label>
+                        <span class="text-[11px] text-gray-400">@((reviewDto.Comment?.Length ?? 0))/1000</span>
+                    </div>
+                    <textarea value="@reviewDto.Comment" @oninput="OnReviewCommentInput" maxlength="1000" rows="4" class="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-400 resize-none text-sm" placeholder="Tell us how effective this package was for your training..."></textarea>
                 </div>
 
                 <!-- Upload ảnh từ máy (tối đa 5) -->
                 <div class="mb-6">
                     <label class="block text-xs font-bold text-gray-700 mb-1">Photos (optional, max 5):</label>
                     <InputFile OnChange="HandleReviewImageSelected" multiple accept="image/*"
-                               class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 cursor-pointer" />
+                               disabled="@(isUploadingReviewImages || isSubmittingReview || reviewImageUrls.Count >= 5)"
+                               class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" />
                     @if (isUploadingReviewImages)
                     {
                         <p class="text-xs text-gray-500 mt-1 flex items-center gap-1">
@@ -700,7 +787,8 @@
                                 <div class="relative w-16 h-16 rounded-lg overflow-hidden border border-gray-200 group">
                                     <img src="@url" class="w-full h-full object-cover" alt="review photo" />
                                     <button type="button" @onclick="() => RemoveReviewImage(url)"
-                                            class="absolute top-0.5 right-0.5 bg-black/60 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs opacity-0 group-hover:opacity-100 transition cursor-pointer">✕</button>
+                                            disabled="@(isUploadingReviewImages || isSubmittingReview)"
+                                            class="absolute top-0.5 right-0.5 bg-black/60 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">✕</button>
                                 </div>
                             }
                         </div>
@@ -709,8 +797,8 @@
 
                 <!-- Nút Cancel / Submit -->
                 <div class="flex justify-end gap-3">
-                    <button type="button" @onclick="CloseReviewModal" class="px-4 py-2.5 text-sm font-semibold text-gray-600 bg-white border border-gray-200 rounded-xl hover:bg-gray-50 transition cursor-pointer">Cancel</button>
-                    <button type="submit" disabled="@(isSubmittingReview || isUploadingReviewImages)" class="px-5 py-2.5 text-sm font-semibold text-white bg-[#FF5500] hover:bg-orange-600 rounded-xl disabled:opacity-50 transition flex items-center gap-2 cursor-pointer">
+                    <button type="button" @onclick="CloseReviewModal" disabled="@(isSubmittingReview || isUploadingReviewImages)" class="px-4 py-2.5 text-sm font-semibold text-gray-600 bg-white border border-gray-200 rounded-xl hover:bg-gray-50 disabled:opacity-50 transition cursor-pointer">Cancel</button>
+                    <button type="submit" disabled="@(isSubmittingReview || isUploadingReviewImages || (isEditingMode && !HasEditReviewChanges))" class="px-5 py-2.5 text-sm font-semibold text-white bg-[#FF5500] hover:bg-orange-600 rounded-xl disabled:opacity-50 transition flex items-center gap-2 cursor-pointer">
                         @if (isSubmittingReview)
                         {
                             <span class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
@@ -1016,25 +1104,31 @@
 
     // Search, Filter & Sort State
     private string searchKeyword = string.Empty;
+    private string appliedSearchKeyword = string.Empty;
     private string selectedPackageType = string.Empty;
     private string selectedStatus = string.Empty;
     private string selectedSortBy = "NEWEST";
 
     private bool HasActiveFilters =>
-        !string.IsNullOrWhiteSpace(searchKeyword) ||
+        !string.IsNullOrWhiteSpace(appliedSearchKeyword) ||
         !string.IsNullOrWhiteSpace(selectedPackageType) ||
         !string.IsNullOrWhiteSpace(selectedStatus) ||
         !string.Equals(selectedSortBy, "NEWEST", StringComparison.OrdinalIgnoreCase);
 
-    private static string FormatLocalDateTime(DateTime? dt) =>
-        dt.HasValue
-            ? DateTime.SpecifyKind(dt.Value, DateTimeKind.Utc).ToLocalTime().ToString("dd/MM/yyyy HH:mm")
-            : "—";
+    private static string FormatLocalDateTime(DateTime? dt)
+    {
+        if (!dt.HasValue) return "—";
+        var localDt = dt.Value.Kind == DateTimeKind.Local
+            ? dt.Value
+            : DateTime.SpecifyKind(dt.Value, DateTimeKind.Utc).ToLocalTime();
+        return localDt.ToString("dd/MM/yyyy HH:mm");
+    }
 
-    private static bool IsPlanStatusActive(string? status) =>
-        !string.IsNullOrWhiteSpace(status)
-        && !string.Equals(status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
-        && !string.Equals(status, "DRAFT", StringComparison.OrdinalIgnoreCase);
+    private static bool IsPlanStatusActive(string? status)
+    {
+        var normalized = status?.Trim().ToUpperInvariant();
+        return normalized is "ACTIVE" or "PUBLISHED" or "COMPLETED";
+    }
 
     private static (string Label, string CssClass)? GetStatusBadge(string status) => status switch
     {
@@ -1059,14 +1153,21 @@
             string.Equals(pkg.OrderStatus, "REFUND_PENDING", StringComparison.OrdinalIgnoreCase))
             return "REFUND_PENDING";
 
-        if (pkg.ExpiresAt.HasValue && DateTime.UtcNow >= pkg.ExpiresAt.Value)
-            return "EXPIRED";
+        if (pkg.ExpiresAt.HasValue)
+        {
+            var expiresUtc = pkg.ExpiresAt.Value.Kind == DateTimeKind.Local
+                ? pkg.ExpiresAt.Value.ToUniversalTime()
+                : DateTime.SpecifyKind(pkg.ExpiresAt.Value, DateTimeKind.Utc);
+            if (DateTime.UtcNow >= expiresUtc)
+                return "EXPIRED";
+        }
 
         return "ACTIVE";
     }
 
     private async Task ApplyFiltersAsync()
     {
+        appliedSearchKeyword = searchKeyword.Trim();
         currentPage = 1;
         await LoadPurchasedPackagesAsync(1);
     }
@@ -1074,6 +1175,7 @@
     private async Task ClearSearchAsync()
     {
         searchKeyword = string.Empty;
+        appliedSearchKeyword = string.Empty;
         currentPage = 1;
         await LoadPurchasedPackagesAsync(1);
     }
@@ -1081,6 +1183,7 @@
     private async Task ResetFiltersAsync()
     {
         searchKeyword = string.Empty;
+        appliedSearchKeyword = string.Empty;
         selectedPackageType = string.Empty;
         selectedStatus = string.Empty;
         selectedSortBy = "NEWEST";
@@ -1146,6 +1249,7 @@
     }
 
     // --- Các biến và hàm cho Modal Review ---
+    private int _reviewModalSessionId = 0;
     private bool isReviewModalOpen = false;
     private bool isEditingMode = false;
     private Guid selectedPackageId;
@@ -1158,6 +1262,15 @@
     private string? reviewImageUploadError;
     private bool isSubmittingReview = false;
     private string? reviewErrorMessage;
+    private int originalEditRating = 5;
+    private string originalEditComment = string.Empty;
+    private List<string> originalEditImageUrls = new();
+
+    private bool HasEditReviewChanges =>
+        !isEditingMode
+        || reviewDto.Rating != originalEditRating
+        || !string.Equals((reviewDto.Comment ?? string.Empty).Trim(), originalEditComment, StringComparison.Ordinal)
+        || !reviewImageUrls.SequenceEqual(originalEditImageUrls, StringComparer.Ordinal);
     private string? toastSuccessMessage;
     private System.Threading.CancellationTokenSource? _toastCts;
 
@@ -1189,7 +1302,7 @@
             var response = await PackageService.GetPurchasedPackagesAsync(
                 page,
                 pageSize,
-                searchKeyword,
+                appliedSearchKeyword,
                 selectedPackageType,
                 selectedStatus,
                 selectedSortBy);
@@ -1217,6 +1330,14 @@
                 errorMessage = response.Message ?? "Failed to load purchased packages.";
             }
         }
+        catch (Exception)
+        {
+            if (version != _loadVersion) return;
+            packages = new List<TrainingPackageResponseDto>();
+            totalCount = 0;
+            totalPages = 0;
+            errorMessage = "An unexpected error occurred while loading your purchased packages. Please try again.";
+        }
         finally
         {
             if (version == _loadVersion)
@@ -1238,6 +1359,7 @@
 
     private void OpenReviewModal(TrainingPackageResponseDto pkg)
     {
+        _reviewModalSessionId++;
         selectedPackageId = pkg.PackageId;
         selectedOrderId = pkg.OrderId ?? Guid.Empty;
         selectedReviewId = Guid.Empty;
@@ -1245,6 +1367,7 @@
         isEditingMode = false;
         reviewDto = new CreatePackageReviewDto { Rating = 5, Comment = "", ImageUrls = new() };
         reviewImageUrls = new();
+        isUploadingReviewImages = false;
         reviewImageUploadError = null;
         reviewErrorMessage = null;
         isReviewModalOpen = true;
@@ -1252,6 +1375,7 @@
 
     private void OpenEditReviewModal(TrainingPackageResponseDto pkg)
     {
+        _reviewModalSessionId++;
         selectedPackageId = pkg.PackageId;
         selectedOrderId = pkg.OrderId ?? Guid.Empty;
         selectedReviewId = pkg.UserReviewId ?? Guid.Empty;
@@ -1265,6 +1389,10 @@
         };
         // Giữ lại ảnh review hiện có để người dùng thấy; khi submit, backend thay thế toàn bộ.
         reviewImageUrls = new List<string>(pkg.UserReviewImageUrls ?? new());
+        originalEditRating = pkg.UserRating ?? 5;
+        originalEditComment = (pkg.UserComment ?? string.Empty).Trim();
+        originalEditImageUrls = new List<string>(pkg.UserReviewImageUrls ?? new());
+        isUploadingReviewImages = false;
         reviewImageUploadError = null;
         reviewErrorMessage = null;
         isReviewModalOpen = true;
@@ -1272,25 +1400,40 @@
 
     private void CloseReviewModal()
     {
+        _reviewModalSessionId++;
+        isUploadingReviewImages = false;
         isReviewModalOpen = false;
+    }
+
+    private void OnReviewCommentInput(ChangeEventArgs e)
+    {
+        reviewDto.Comment = e.Value?.ToString();
     }
 
     private async Task HandleReviewImageSelected(InputFileChangeEventArgs e)
     {
+        if (isUploadingReviewImages || isSubmittingReview) return;
+
+        var sessionId = _reviewModalSessionId;
         reviewImageUploadError = null;
-        var files = e.GetMultipleFiles(5).ToArray();
-        if (files.Length == 0) return;
 
-        if (reviewImageUrls.Count + files.Length > 5)
-        {
-            reviewImageUploadError = "Maximum 5 images allowed per review.";
-            return;
-        }
-
-        isUploadingReviewImages = true;
         try
         {
+            if (e.FileCount == 0) return;
+
+            if (reviewImageUrls.Count + e.FileCount > 5)
+            {
+                reviewImageUploadError = "Maximum 5 images allowed per review.";
+                return;
+            }
+
+            var files = e.GetMultipleFiles(5).ToArray();
+            if (files.Length == 0) return;
+
+            isUploadingReviewImages = true;
             var uploaded = await PackageService.UploadReviewImagesAsync(selectedPackageId, files);
+            if (sessionId != _reviewModalSessionId) return;
+
             if (uploaded.Success && uploaded.Data != null && uploaded.Data.Count > 0)
             {
                 reviewImageUrls.AddRange(uploaded.Data);
@@ -1304,11 +1447,17 @@
         }
         catch (Exception ex)
         {
-            reviewImageUploadError = $"Image upload error: {ex.Message}";
+            if (sessionId == _reviewModalSessionId)
+            {
+                reviewImageUploadError = $"Image upload error: {ex.Message}";
+            }
         }
         finally
         {
-            isUploadingReviewImages = false;
+            if (sessionId == _reviewModalSessionId)
+            {
+                isUploadingReviewImages = false;
+            }
         }
     }
 
@@ -1319,61 +1468,77 @@
 
     private async Task SubmitReview()
     {
+        if (isSubmittingReview || isUploadingReviewImages) return;
+
         isSubmittingReview = true;
         reviewErrorMessage = null;
 
-        ApiResponse<bool> response;
-        if (isEditingMode)
+        try
         {
-            if (selectedReviewId == Guid.Empty)
+            ApiResponse<bool> response;
+            if (isEditingMode)
             {
-                reviewErrorMessage = "Review not found.";
-                isSubmittingReview = false;
-                return;
+                if (selectedReviewId == Guid.Empty)
+                {
+                    reviewErrorMessage = "Review not found.";
+                    return;
+                }
+                if (!HasEditReviewChanges)
+                {
+                    reviewErrorMessage = "No changes were made to your review.";
+                    return;
+                }
+
+                var updateDto = new UpdatePackageReviewDto
+                {
+                    Rating = reviewDto.Rating,
+                    Comment = reviewDto.Comment,
+                    ImageUrls = reviewImageUrls.ToList()
+                };
+                response = await PackageService.UpdatePackageReviewAsync(selectedPackageId, selectedReviewId, updateDto);
+            }
+            else
+            {
+                reviewDto.OrderId = selectedOrderId;
+
+                if (selectedOrderId == Guid.Empty)
+                {
+                    reviewErrorMessage = "No valid order found for review.";
+                    return;
+                }
+
+                // Gửi danh sách ảnh đã upload (Cloudinary URLs)
+                reviewDto.ImageUrls = reviewImageUrls.ToList();
+                response = await PackageService.SubmitPackageReviewAsync(selectedPackageId, reviewDto);
             }
 
-            var updateDto = new UpdatePackageReviewDto
+            if (response.Success)
             {
-                Rating = reviewDto.Rating,
-                Comment = reviewDto.Comment,
-                ImageUrls = reviewImageUrls.ToList()
-            };
-            response = await PackageService.UpdatePackageReviewAsync(selectedPackageId, selectedReviewId, updateDto);
-        }
-        else
-        {
-            reviewDto.OrderId = selectedOrderId;
-
-            if (selectedOrderId == Guid.Empty)
-            {
-                reviewErrorMessage = "No valid order found for review.";
-                isSubmittingReview = false;
-                return;
+                _reviewModalSessionId++;
+                isReviewModalOpen = false;
+                toastSuccessMessage = isEditingMode
+                    ? "Review updated successfully!"
+                    : "Your review has been submitted successfully!";
+                await LoadPurchasedPackagesAsync(currentPage);
+                _toastCts?.Cancel();
+                _toastCts?.Dispose();
+                _toastCts = new System.Threading.CancellationTokenSource();
+                var token = _toastCts.Token;
+                _ = DismissSuccessToastAsync(token);
             }
-
-            // Gửi danh sách ảnh đã upload (Cloudinary URLs)
-            reviewDto.ImageUrls = reviewImageUrls.ToList();
-            response = await PackageService.SubmitPackageReviewAsync(selectedPackageId, reviewDto);
+            else
+            {
+                reviewErrorMessage = response.Message ?? "Failed to submit review.";
+            }
         }
-
-        if (response.Success)
+        catch (Exception ex)
         {
-            isReviewModalOpen = false;
-            toastSuccessMessage = isEditingMode 
-                ? "Review updated successfully!" 
-                : "Your review has been submitted successfully!";
-            await LoadPurchasedPackagesAsync(currentPage);
-            _toastCts?.Cancel();
-            _toastCts?.Dispose();
-            _toastCts = new System.Threading.CancellationTokenSource();
-            var token = _toastCts.Token;
-            _ = DismissSuccessToastAsync(token);
+            reviewErrorMessage = $"Failed to submit review: {ex.Message}";
         }
-        else
+        finally
         {
-            reviewErrorMessage = response.Message ?? "Failed to submit review.";
+            isSubmittingReview = false;
         }
-        isSubmittingReview = false;
     }
 
     private async Task DismissSuccessToastAsync(System.Threading.CancellationToken token)

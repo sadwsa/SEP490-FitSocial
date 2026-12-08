@@ -1,11 +1,11 @@
 using System;
-using System;
 using System.Threading;
 using System.Threading.Tasks;
 using FitSocial.Application.DTOs.TrainingPackage;
 using FitSocial.Application.Exceptions;
 using FitSocial.Application.Interfaces;
 using FitSocial.Application.Services;
+using FitSocial.Domain.Constants;
 using FitSocial.Domain.Entities;
 using FitSocial.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -515,6 +515,123 @@ public class CoachReplyToTraineeReviewServiceTests
             _service.ReplyToReviewAsync(packageId, reviewId, coachId, dto));
         Assert.Equal("Reply cannot exceed 1000 characters.", ex.Message);
         _mockReviewRepo.Verify(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID19 - Suspended, locked, or unapproved coach throws ValidationException")]
+    public async Task UTCID19_ReplyToReviewAsync_WhenCoachAccountUnavailable_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var package = CreatePackage(packageId, coachId);
+        package.Coach = new CoachProfile
+        {
+            CoachId = coachId,
+            ApprovalStatus = CoachConstants.ApprovalStatusApproved,
+            Status = CoachConstants.StatusSuspended
+        };
+        var dto = new ReplyReviewDto { Reply = "Thank you!" };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReplyToReviewAsync(packageId, reviewId, coachId, dto));
+        Assert.Equal("Your coach account is not available to reply to reviews.", ex.Message);
+        _mockReviewRepo.Verify(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID20 - Review owned by different CoachId throws UnauthorizedAccessException")]
+    public async Task UTCID20_ReplyToReviewAsync_WhenReviewCoachIdMismatches_ThrowsUnauthorizedAccessException()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var otherCoachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+
+        var package = CreatePackage(packageId, coachId);
+        var review = CreateReview(reviewId, packageId, otherCoachId, traineeId, reply: null);
+        var dto = new ReplyReviewDto { Reply = "Thank you!" };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+
+        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _service.ReplyToReviewAsync(packageId, reviewId, coachId, dto));
+        Assert.Equal("Only the coach who owns this package can reply to its reviews.", ex.Message);
+        _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID21 - Replying to an already-edited review preserves trainee UpdatedAt timestamp")]
+    public async Task UTCID21_ReplyToReviewAsync_WhenReviewAlreadyEdited_PreservesUpdatedAt()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var originalEditTime = new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        var package = CreatePackage(packageId, coachId);
+        var review = CreateReview(reviewId, packageId, coachId, traineeId, reply: null);
+        review.IsEdited = true;
+        review.UpdatedAt = originalEditTime;
+        var dto = new ReplyReviewDto { Reply = "Thanks for updating your review!" };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+
+        var result = await _service.ReplyToReviewAsync(packageId, reviewId, coachId, dto);
+
+        Assert.True(result.Success);
+        Assert.Equal(originalEditTime, review.UpdatedAt);
+    }
+
+    [Fact(DisplayName = "UTCID22 - Multiline reply formats <br/> and includes Coach FullName in trainee email")]
+    public async Task UTCID22_ReplyToReviewAsync_MultilineReply_FormatsHtmlAndIncludesCoachName()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+
+        var package = CreatePackage(packageId, coachId, "HIIT Fat Loss Program");
+        package.Coach = new CoachProfile
+        {
+            CoachId = coachId,
+            ApprovalStatus = CoachConstants.ApprovalStatusApproved,
+            Status = CoachConstants.StatusActive,
+            Coach = new User { UserId = coachId, FullName = "Coach Alex" }
+        };
+        var review = CreateReview(reviewId, packageId, coachId, traineeId, reply: null);
+        var trainee = new User { UserId = traineeId, FullName = "Trainee Hoa", Email = "hoa@example.com" };
+        var dto = new ReplyReviewDto { Reply = "Line 1 <tag>\nLine 2" };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+        _mockUserRepo.Setup(r => r.GetByIdAsync(traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(trainee);
+
+        var result = await _service.ReplyToReviewAsync(packageId, reviewId, coachId, dto);
+
+        Assert.True(result.Success);
+        _mockEmailService.Verify(e => e.SendEmailAsync(
+            "hoa@example.com",
+            "[FitConnect] Coach replied to your review",
+            It.Is<string>(body =>
+                body.Contains("Coach Alex has replied") &&
+                body.Contains("Line 1 &lt;tag&gt;<br/>Line 2"))), Times.Once);
+    }
+
+    [Fact(DisplayName = "UTCID23 - Invalid or empty reply fails fast before querying package repository")]
+    public async Task UTCID23_ReplyToReviewAsync_InvalidInput_FailsFastBeforeDbLookup()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReplyToReviewAsync(packageId, reviewId, coachId, new ReplyReviewDto { Reply = "   " }));
+
+        _mockPackageRepo.Verify(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     #endregion

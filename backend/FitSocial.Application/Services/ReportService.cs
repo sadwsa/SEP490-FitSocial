@@ -76,6 +76,78 @@ public class ReportService : IReportService
 
     private static readonly ConcurrentDictionary<(Guid ReporterId, Guid ReportedUserId), SemaphoreSlim> PendingReportLocks = new();
 
+    private sealed class RefCountedLock
+    {
+        public readonly SemaphoreSlim Semaphore = new(1, 1);
+        public int RefCount;
+    }
+
+    private sealed class AppealLockLease : IDisposable
+    {
+        private readonly Guid _reportId;
+        private readonly RefCountedLock _entry;
+        private bool _disposed;
+
+        public AppealLockLease(Guid reportId, RefCountedLock entry)
+        {
+            _reportId = reportId;
+            _entry = entry;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _entry.Semaphore.Release();
+            ReleaseAppealLockRefCount(_reportId, _entry);
+        }
+    }
+
+    private static readonly object AppealLocksGate = new();
+    private static readonly Dictionary<Guid, RefCountedLock> AppealReviewLocks = new();
+
+    private static void ReleaseAppealLockRefCount(Guid reportId, RefCountedLock entry)
+    {
+        lock (AppealLocksGate)
+        {
+            entry.RefCount--;
+            if (entry.RefCount <= 0 &&
+                AppealReviewLocks.TryGetValue(reportId, out var current) &&
+                ReferenceEquals(current, entry))
+            {
+                AppealReviewLocks.Remove(reportId);
+                entry.Semaphore.Dispose();
+            }
+        }
+    }
+
+    private static async Task<IDisposable> AcquireAppealLockAsync(Guid reportId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        RefCountedLock entry;
+        lock (AppealLocksGate)
+        {
+            if (!AppealReviewLocks.TryGetValue(reportId, out entry!))
+            {
+                entry = new RefCountedLock();
+                AppealReviewLocks[reportId] = entry;
+            }
+            entry.RefCount++;
+        }
+
+        try
+        {
+            await entry.Semaphore.WaitAsync(ct);
+            return new AppealLockLease(reportId, entry);
+        }
+        catch
+        {
+            ReleaseAppealLockRefCount(reportId, entry);
+            throw;
+        }
+    }
+
     private static readonly HashSet<string> AllowedAppealFilterStatuses = new(StringComparer.OrdinalIgnoreCase)
     {
         "ALL", "PENDING", "APPROVED", "REJECTED"
@@ -135,6 +207,11 @@ public class ReportService : IReportService
                 return ApiResponseDto<PagedResultDto<ReportListItemDto>>.Fail("Invalid appeal status. Allowed values are 'ALL', 'PENDING', 'APPROVED', or 'REJECTED'.");
             }
 
+            if (query.FromDate.HasValue && query.ToDate.HasValue && query.FromDate.Value > query.ToDate.Value)
+            {
+                return ApiResponseDto<PagedResultDto<ReportListItemDto>>.Fail("FromDate cannot be later than ToDate.");
+            }
+
             var (items, totalCount) = await _reportRepository.GetPagedReportsAsync(
                 status: query.Status?.Trim(),
                 targetType: normalizedTargetType,
@@ -175,9 +252,9 @@ public class ReportService : IReportService
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return ApiResponseDto<PagedResultDto<ReportListItemDto>>.Fail($"Error retrieving reports: {ex.Message}");
+            return ApiResponseDto<PagedResultDto<ReportListItemDto>>.Fail("An unexpected error occurred while retrieving reports.");
         }
     }
 
@@ -241,14 +318,33 @@ public class ReportService : IReportService
 
         if (request.MediaUrls != null && request.MediaUrls.Any())
         {
+            var cleanUrls = new List<string>();
+            foreach (var rawUrl in request.MediaUrls)
+            {
+                if (string.IsNullOrWhiteSpace(rawUrl)) continue;
+                var trimmed = rawUrl.Trim();
+                if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                {
+                    throw new ValidationException("Invalid appeal evidence URL.");
+                }
+                cleanUrls.Add(trimmed);
+            }
+
+            cleanUrls = cleanUrls.Distinct().ToList();
+            if (cleanUrls.Count > 10)
+            {
+                throw new ValidationException("You can upload a maximum of 10 evidence files.");
+            }
+
             short sortOrder = (short)report.ReportMedia.Count;
-            foreach (var url in request.MediaUrls.Where(u => !string.IsNullOrWhiteSpace(u)))
+            foreach (var url in cleanUrls)
             {
                 report.ReportMedia.Add(new ReportMedium
                 {
                     MediaId = Guid.NewGuid(),
                     ReportId = report.ReportId,
-                    MediaUrl = url.Trim(),
+                    MediaUrl = url,
                     MediaType = "IMAGE",
                     MediaFor = "APPEAL",
                     SortOrder = sortOrder++,
@@ -273,22 +369,51 @@ public class ReportService : IReportService
             throw new ValidationException("AppealStatus is required.");
         }
 
+        var normalizedStatus = request.AppealStatus.Trim().ToUpperInvariant();
+        if (normalizedStatus != "APPROVED" && normalizedStatus != "REJECTED")
+        {
+            throw new ValidationException("Invalid AppealStatus. Allowed values are 'APPROVED' or 'REJECTED'.");
+        }
+
         var trimmedNote = request.AppealReviewNote?.Trim();
         if (!string.IsNullOrEmpty(trimmedNote) && trimmedNote.Length > 1000)
         {
             throw new ValidationException("AppealReviewNote cannot exceed 1000 characters.");
         }
 
+        if (normalizedStatus == "REJECTED" && string.IsNullOrWhiteSpace(trimmedNote))
+        {
+            throw new ValidationException("AppealReviewNote is required when rejecting an appeal.");
+        }
+
+        if (staffId == Guid.Empty)
+        {
+            throw new ForbiddenException("Invalid reviewer identity.");
+        }
+
+        var reviewer = await _userRepository.GetByIdAsync(staffId, cancellationToken);
+        if (reviewer == null)
+        {
+            throw new ForbiddenException("Reviewer account not found.");
+        }
+
+        if (reviewer.IsLocked == true)
+        {
+            throw new ForbiddenException("Your account is locked and cannot process appeals.");
+        }
+
+        if (!string.Equals(reviewer.RoleCode, RoleConstants.Staff, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(reviewer.RoleCode, RoleConstants.Admin, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ForbiddenException("You are not authorized to process appeals.");
+        }
+
+        using var _ = await AcquireAppealLockAsync(reportId, cancellationToken);
+
         var report = await _reportRepository.GetReportWithDetailsByIdAsync(reportId, cancellationToken);
         if (report == null)
         {
             throw new NotFoundException("Report not found.");
-        }
-
-        var normalizedStatus = request.AppealStatus.Trim().ToUpperInvariant();
-        if (normalizedStatus != "APPROVED" && normalizedStatus != "REJECTED")
-        {
-            throw new ValidationException("Invalid AppealStatus. Allowed values are 'APPROVED' or 'REJECTED'.");
         }
 
         // Chặn Re-review nếu đơn kháng cáo đã được xử lý trước đó
@@ -308,6 +433,18 @@ public class ReportService : IReportService
         {
             throw new ForbiddenException("You cannot review your own appeal.");
         }
+
+        if (normalizedStatus == "APPROVED" &&
+            !string.IsNullOrWhiteSpace(report.Status) &&
+            (string.Equals(report.Status, "PENDING", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(report.Status, "REJECTED", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(report.Status, "DISMISSED", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new BusinessException("Cannot approve an appeal on a report that has not been resolved as a violation.");
+        }
+
+        var effectiveRemoveViolation = normalizedStatus == "APPROVED" && request.RemoveViolation;
+        var effectiveUnblockAccount = normalizedStatus == "APPROVED" && request.UnblockAccount;
 
         var now = DateTime.UtcNow;
         await _unitOfWork.BeginTransactionAsync(cancellationToken);
@@ -355,13 +492,13 @@ public class ReportService : IReportService
                 var reportedUser = await _userRepository.GetByIdAsync(targetUserId.Value, cancellationToken);
                 if (reportedUser != null)
                 {
-                    if (request.RemoveViolation && reportedUser.WarningCount > 0)
+                    if (effectiveRemoveViolation && reportedUser.WarningCount > 0)
                     {
                         reportedUser.WarningCount -= 1;
                         reportedUser.UpdatedAt = now;
                     }
 
-                    if (request.UnblockAccount)
+                    if (effectiveUnblockAccount)
                     {
                         if (reportedUser.IsLocked == true)
                         {
@@ -392,7 +529,13 @@ public class ReportService : IReportService
                     entityType: "ReportAppeal",
                     entityId: report.ReportId.ToString(),
                     description: $"Staff processed appeal on report {report.ReportId} with decision {normalizedStatus}.",
-                    newValue: new { appealStatus = normalizedStatus, removeViolation = request.RemoveViolation, unblockAccount = request.UnblockAccount, note = trimmedNote },
+                    newValue: new
+                    {
+                        appealStatus = normalizedStatus,
+                        removeViolation = effectiveRemoveViolation,
+                        unblockAccount = effectiveUnblockAccount,
+                        note = trimmedNote
+                    },
                     cancellationToken: cancellationToken);
             }
 
@@ -1088,11 +1231,30 @@ public class ReportService : IReportService
 
     private static List<ReportMediaItemDto> GetLatestAppealMedia(Report r)
     {
+        var legacyAppealMedia = r.ReportMedia?
+            .Where(m => string.Equals(m.MediaFor, "APPEAL", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(m => m.SortOrder)
+            .ToList();
+
         if (r.Appeals != null && r.Appeals.Any())
         {
             var latestAppeal = r.Appeals
                 .OrderByDescending(a => a.CreatedAt)
                 .FirstOrDefault();
+
+            if (latestAppeal != null && legacyAppealMedia != null && legacyAppealMedia.Any(m => m.CreatedAt > latestAppeal.CreatedAt))
+            {
+                return legacyAppealMedia
+                    .Where(m => m.CreatedAt > latestAppeal.CreatedAt)
+                    .Select(m => new ReportMediaItemDto
+                    {
+                        MediaId = m.MediaId,
+                        MediaUrl = m.MediaUrl,
+                        MediaType = m.MediaType,
+                        MediaFor = "APPEAL",
+                        SortOrder = m.SortOrder
+                    }).ToList();
+            }
 
             if (latestAppeal?.AppealMedia != null && latestAppeal.AppealMedia.Any())
             {
@@ -1111,11 +1273,9 @@ public class ReportService : IReportService
             return new List<ReportMediaItemDto>();
         }
 
-        if (r.ReportMedia != null)
+        if (legacyAppealMedia != null && legacyAppealMedia.Any())
         {
-            return r.ReportMedia
-                .Where(m => string.Equals(m.MediaFor, "APPEAL", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(m => m.SortOrder)
+            return legacyAppealMedia
                 .Select(m => new ReportMediaItemDto
                 {
                     MediaId = m.MediaId,

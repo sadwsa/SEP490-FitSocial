@@ -626,6 +626,147 @@ public class ViewPurchasedTrainingPackagesListServiceTests
         Assert.True(item.CanReview);
     }
 
+    [Fact(DisplayName = "UTCID23 - BOTH package with completed workout plan and no meal plan remains ACTIVE")]
+    public async Task UTCID23_GetPurchasedPackagesAsync_BothPackageWithCompletedWorkoutAndMissingMealPlan_RemainsActive()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var od = CreateOrderDetail(traineeId, odPackageType: "BOTH", pkgPackageType: "BOTH");
+        od.TrainingPlans.Add(new TrainingPlan
+        {
+            TrainingPlanId = Guid.NewGuid(),
+            OrderDetailsId = od.OrderDetailsId,
+            Status = "COMPLETED",
+            CreatedAt = DateTime.UtcNow.AddDays(-2)
+        });
+
+        _mockPackageRepo.Setup(r => r.GetPurchasedOrderDetailsAsync(traineeId, 1, 10, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((new List<OrderDetail> { od }, 1));
+
+        // Act
+        var result = await _service.GetPurchasedPackagesAsync(traineeId, 1, 10);
+
+        // Assert
+        var item = Assert.Single(result.Items);
+        Assert.Equal("ACTIVE", item.EnrollmentStatus);
+        Assert.Null(item.MealPlanId);
+    }
+
+    [Fact(DisplayName = "UTCID24 - BOTH package with both completed workout and meal plans resolves EnrollmentStatus COMPLETED")]
+    public async Task UTCID24_GetPurchasedPackagesAsync_BothPackageWithBothPlansCompleted_ResolvesCompleted()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var od = CreateOrderDetail(traineeId, odPackageType: "BOTH", pkgPackageType: "BOTH");
+        od.TrainingPlans.Add(new TrainingPlan
+        {
+            TrainingPlanId = Guid.NewGuid(),
+            OrderDetailsId = od.OrderDetailsId,
+            Status = "COMPLETED",
+            CreatedAt = DateTime.UtcNow.AddDays(-2)
+        });
+        od.MealPlans.Add(new MealPlan
+        {
+            MealPlanId = Guid.NewGuid(),
+            OrderDetailsId = od.OrderDetailsId,
+            Status = "COMPLETED",
+            CreatedAt = DateTime.UtcNow.AddDays(-1)
+        });
+
+        _mockPackageRepo.Setup(r => r.GetPurchasedOrderDetailsAsync(traineeId, 1, 10, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((new List<OrderDetail> { od }, 1));
+
+        // Act
+        var result = await _service.GetPurchasedPackagesAsync(traineeId, 1, 10);
+
+        // Assert
+        var item = Assert.Single(result.Items);
+        Assert.Equal("COMPLETED", item.EnrollmentStatus);
+    }
+
+    [Fact(DisplayName = "UTCID25 - Newer DELETED, CANCELLED, or DRAFT plan does not hide an older ACTIVE plan")]
+    public async Task UTCID25_GetPurchasedPackagesAsync_NewerDeletedOrDraftPlan_DoesNotHideOlderActivePlan()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var od = CreateOrderDetail(traineeId, odPackageType: "WORKOUT", pkgPackageType: "WORKOUT");
+        var activePlanId = Guid.NewGuid();
+        od.TrainingPlans.Add(new TrainingPlan
+        {
+            TrainingPlanId = activePlanId,
+            OrderDetailsId = od.OrderDetailsId,
+            Status = "ACTIVE",
+            CreatedAt = DateTime.UtcNow.AddDays(-5)
+        });
+        od.TrainingPlans.Add(new TrainingPlan
+        {
+            TrainingPlanId = Guid.NewGuid(),
+            OrderDetailsId = od.OrderDetailsId,
+            Status = "DRAFT",
+            CreatedAt = DateTime.UtcNow.AddDays(-2)
+        });
+        od.TrainingPlans.Add(new TrainingPlan
+        {
+            TrainingPlanId = Guid.NewGuid(),
+            OrderDetailsId = od.OrderDetailsId,
+            Status = "DELETED",
+            CreatedAt = DateTime.UtcNow.AddDays(-1)
+        });
+
+        _mockPackageRepo.Setup(r => r.GetPurchasedOrderDetailsAsync(traineeId, 1, 10, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((new List<OrderDetail> { od }, 1));
+
+        // Act
+        var result = await _service.GetPurchasedPackagesAsync(traineeId, 1, 10);
+
+        // Assert
+        var item = Assert.Single(result.Items);
+        Assert.Equal(activePlanId, item.TrainingPlanId);
+        Assert.Equal("ACTIVE", item.PlanStatus);
+    }
+
+    [Fact(DisplayName = "UTCID26 - Repeat purchases with one legacy null-OrderId review attach legacy review only to the oldest order")]
+    public async Task UTCID26_GetPurchasedPackagesAsync_RepeatPurchaseWithLegacyNullOrderReview_AttachesOnlyToOldestOrder()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var sharedPackageId = Guid.NewGuid();
+        var oldestOd = CreateOrderDetail(traineeId, packageId: sharedPackageId, odPackageType: "WORKOUT", pkgPackageType: "WORKOUT");
+        oldestOd.Order!.CreatedAt = DateTime.UtcNow.AddDays(-20);
+
+        var newerOd = CreateOrderDetail(traineeId, packageId: sharedPackageId, odPackageType: "WORKOUT", pkgPackageType: "WORKOUT");
+        newerOd.Order!.CreatedAt = DateTime.UtcNow.AddDays(-3);
+
+        var legacyReview = new Review
+        {
+            ReviewId = Guid.NewGuid(),
+            TraineeId = traineeId,
+            PackageId = sharedPackageId,
+            OrderId = null,
+            Rating = 5,
+            Comment = "Legacy review from first purchase",
+            ReviewMedia = new List<ReviewMedia>()
+        };
+        oldestOd.Package!.Reviews.Add(legacyReview);
+        newerOd.Package!.Reviews.Add(legacyReview);
+
+        _mockPackageRepo.Setup(r => r.GetPurchasedOrderDetailsAsync(traineeId, 1, 10, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((new List<OrderDetail> { newerOd, oldestOd }, 2));
+
+        // Act
+        var result = await _service.GetPurchasedPackagesAsync(traineeId, 1, 10);
+
+        // Assert
+        Assert.Equal(2, result.Items.Count);
+        var newerDto = Assert.Single(result.Items, x => x.OrderId == newerOd.OrderId);
+        var oldestDto = Assert.Single(result.Items, x => x.OrderId == oldestOd.OrderId);
+
+        Assert.False(newerDto.HasReviewed);
+        Assert.Null(newerDto.UserReviewId);
+        Assert.True(oldestDto.HasReviewed);
+        Assert.Equal(legacyReview.ReviewId, oldestDto.UserReviewId);
+    }
+
     #endregion
 }
 

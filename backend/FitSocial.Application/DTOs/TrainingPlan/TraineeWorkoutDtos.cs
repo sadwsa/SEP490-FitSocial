@@ -23,7 +23,7 @@ public class CoachReviewWorkoutDto
 {
     public Guid TrainingPlanExerciseId { get; set; }
     public Guid TraineeId { get; set; }
-    public string Decision { get; set; } = "COMPLETED"; // "COMPLETED" or "UNCOMPLETE"
+    public string Decision { get; set; } = string.Empty; // "COMPLETED" or "UNCOMPLETE"
     public string? Feedback { get; set; }
 }
 

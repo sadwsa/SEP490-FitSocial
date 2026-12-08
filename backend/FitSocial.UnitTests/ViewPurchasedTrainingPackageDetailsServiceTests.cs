@@ -7,6 +7,7 @@ using FitSocial.Application.DTOs.Common;
 using FitSocial.Application.DTOs.Orders;
 using FitSocial.Application.Exceptions;
 using FitSocial.Application.Services;
+using FitSocial.Domain.Constants;
 using FitSocial.Domain.Entities;
 using FitSocial.Domain.Interfaces;
 using Moq;
@@ -109,7 +110,7 @@ public class ViewPurchasedTrainingPackageDetailsServiceTests
             Coach = coachProfile,
             TotalAmount = totalAmount,
             OrderStatus = orderStatus,
-            OrderType = "TRAINING_PACKAGE",
+            OrderType = PaymentConstants.OrderTypePackage,
             CreatedAt = DateTime.UtcNow.AddDays(-5),
             OrderDetails = defaultDetails
         };
@@ -612,6 +613,118 @@ public class ViewPurchasedTrainingPackageDetailsServiceTests
         Assert.True(result.Success);
         Assert.NotNull(result.Data);
         Assert.Equal(orderId, result.Data!.OrderId);
+    }
+
+    [Fact]
+    public async Task UTCID23_GetOrderByIdAsync_CoachViewsUnpaidPendingOrCancelledOrder_ThrowsForbiddenException()
+    {
+        // Arrange
+        var orderId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var pendingOrder = CreateSampleOrder(orderId, buyerId, coachId, orderStatus: "PENDING");
+        var cancelledOrder = CreateSampleOrder(orderId, buyerId, coachId, orderStatus: "CANCELLED");
+
+        _mockOrderRepo.SetupSequence(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(pendingOrder)
+            .ReturnsAsync(cancelledOrder);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ForbiddenException>(() => _service.GetOrderByIdAsync(orderId, coachId));
+        await Assert.ThrowsAsync<ForbiddenException>(() => _service.GetOrderByIdAsync(orderId, coachId));
+    }
+
+    [Fact]
+    public async Task UTCID24_GetOrderByIdAsync_BuyerViewsOwnPendingOrCancelledOrder_ReturnsOrderDto()
+    {
+        // Arrange
+        var orderId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var pendingOrder = CreateSampleOrder(orderId, buyerId, coachId, orderStatus: "PENDING");
+
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(pendingOrder);
+
+        // Act
+        var result = await _service.GetOrderByIdAsync(orderId, buyerId);
+
+        // Assert
+        Assert.NotNull(result?.Data);
+        Assert.Equal("PENDING", result.Data!.OrderStatus);
+        Assert.Equal(buyerId, result.Data.BuyerId);
+    }
+
+    [Fact]
+    public async Task UTCID25_GetOrderByIdAsync_NullOrderDetailsCollection_MapsEmptyDetailsSafely()
+    {
+        // Arrange
+        var orderId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var order = CreateSampleOrder(orderId, buyerId, coachId);
+        order.OrderDetails = null!;
+
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(order);
+
+        // Act
+        var result = await _service.GetOrderByIdAsync(orderId, buyerId);
+
+        // Assert
+        Assert.NotNull(result?.Data);
+        Assert.Empty(result.Data!.Details);
+    }
+
+    [Fact]
+    public async Task UTCID26_GetOrderByIdAsync_WhitespaceSnapshotsAndNullPriceType_FallsBackCorrectly()
+    {
+        // Arrange
+        var orderId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var order = CreateSampleOrder(orderId, buyerId, coachId, buyerFullName: "   ", coachFullName: "Coach Fallback");
+        var detail = order.OrderDetails.First();
+        detail.PackageTitle = "   ";
+        detail.CoachName = "";
+        detail.PackagePrice = null;
+        detail.PackageType = " ";
+        detail.Package = new TrainingPackage
+        {
+            Title = "Live Package Title",
+            Price = 750000m,
+            PackageType = "MEAL"
+        };
+
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(order);
+
+        // Act
+        var result = await _service.GetOrderByIdAsync(orderId, buyerId);
+
+        // Assert
+        Assert.NotNull(result?.Data);
+        Assert.Equal("trainee@fitsocial.com", result.Data!.BuyerName);
+        var mappedDetail = Assert.Single(result.Data.Details);
+        Assert.Equal("Live Package Title", mappedDetail.PackageTitle);
+        Assert.Equal("Coach Fallback", mappedDetail.CoachName);
+        Assert.Equal(750000m, mappedDetail.PackagePrice);
+        Assert.Equal("MEAL", mappedDetail.PackageType);
+    }
+
+    [Fact]
+    public async Task UTCID27_GetOrderByIdAsync_EmptyCurrentUserIdEvenWhenBuyerIdEmpty_ThrowsForbiddenException()
+    {
+        // Arrange
+        var orderId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var order = CreateSampleOrder(orderId, Guid.Empty, coachId);
+
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(order);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ForbiddenException>(() => _service.GetOrderByIdAsync(orderId, Guid.Empty));
     }
 
     #endregion

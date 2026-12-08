@@ -7,6 +7,7 @@ using FitSocial.Application.DTOs.TrainingPlan;
 using FitSocial.Application.Exceptions;
 using FitSocial.Application.Helpers;
 using FitSocial.Application.Interfaces;
+using FitSocial.Domain.Constants;
 using FitSocial.Domain.Entities;
 using FitSocial.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -529,6 +530,47 @@ public class TrainingPlanService : ITrainingPlanService
     private static void ValidateOrderStatusForTraineeAccess(Order? order)
         => PlanScheduleHelper.ValidateOrderStatusForTraineeAccess(order, "workout plan");
 
+    private static void ValidateOrderStatusForCompletionWrite(Order? order)
+    {
+        ValidateOrderStatusForTraineeAccess(order);
+
+        if (order == null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(order.OrderStatus))
+        {
+            throw new ForbiddenException("Workout completion cannot be modified for an order without a valid status.");
+        }
+
+        if (string.Equals(order.OrderStatus.Trim(), PaymentConstants.OrderStatusRefundPending, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ForbiddenException("Cannot modify or review workout completion while a refund request is pending for this order.");
+        }
+    }
+
+    private static bool IsWorkoutPlanAccessibleStatus(string? status)
+    {
+        var normalized = status?.Trim().ToUpperInvariant();
+        return normalized is "ACTIVE" or "PUBLISHED" or "COMPLETED" or "IN_PROGRESS";
+    }
+
+    private static bool IsSafeHttpsMediaUrl(string? url) =>
+        !string.IsNullOrWhiteSpace(url)
+        && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+
+    private static string TruncateNotificationDescription(string text, int maxLength = 500)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
+        {
+            return text;
+        }
+
+        return text[..(maxLength - 3)] + "...";
+    }
+
     public async Task<TraineeWorkoutPlanProgressDto> GetTraineeWorkoutPlanAsync(
         Guid traineeId,
         Guid orderDetailsId,
@@ -550,26 +592,37 @@ public class TrainingPlanService : ITrainingPlanService
 
             ValidateOrderStatusForTraineeAccess(od.Order);
 
+            var odPackageType = od.PackageType ?? od.Package?.PackageType ?? "BOTH";
+            if (string.Equals(odPackageType, "MEAL", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException("This package is MEAL only and does not include a workout/training plan.");
+            }
+
             return new TraineeWorkoutPlanProgressDto
             {
                 TrainingPlanId = Guid.Empty,
                 OrderDetailsId = orderDetailsId,
                 PackageId = od.PackageId ?? Guid.Empty,
                 PackageTitle = od.PackageTitle ?? od.Package?.Title ?? "Training Package",
-                PackageType = od.PackageType ?? od.Package?.PackageType ?? "BOTH",
+                PackageType = odPackageType,
                 PlanTitle = "Training Plan Not Ready",
                 PlanDescription = "Your coach is currently creating your personalized training program. Please check back soon!",
                 PlanStatus = "PENDING_COACH",
                 CoachId = od.Order?.CoachId ?? od.Package?.CoachId ?? Guid.Empty,
-                CoachName = od.CoachName ?? od.Package?.Coach?.Coach?.FullName ?? "Your Coach"
+                CoachName = !string.IsNullOrWhiteSpace(od.CoachName) ? od.CoachName : (od.Package?.Coach?.Coach?.FullName ?? "Your Coach"),
+                AdherenceRate = 0
             };
         }
 
         ValidateOrderStatusForTraineeAccess(plan.OrderDetails?.Order);
 
-        var isDraftOrPending = string.Equals(plan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(plan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase);
-        if (isDraftOrPending)
+        var planPackageType = plan.OrderDetails?.PackageType ?? plan.OrderDetails?.Package?.PackageType ?? "BOTH";
+        if (string.Equals(planPackageType, "MEAL", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ValidationException("This package is MEAL only and does not include a workout/training plan.");
+        }
+
+        if (!IsWorkoutPlanAccessibleStatus(plan.Status))
         {
             return BuildDraftProgressDto(plan);
         }
@@ -596,9 +649,13 @@ public class TrainingPlanService : ITrainingPlanService
 
         ValidateOrderStatusForTraineeAccess(plan.OrderDetails?.Order);
 
-        var isDraftOrPending = string.Equals(plan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(plan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase);
-        if (isDraftOrPending)
+        var planPackageType = plan.OrderDetails?.PackageType ?? plan.OrderDetails?.Package?.PackageType ?? "BOTH";
+        if (string.Equals(planPackageType, "MEAL", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ValidationException("This package is MEAL only and does not include a workout/training plan.");
+        }
+
+        if (!IsWorkoutPlanAccessibleStatus(plan.Status))
         {
             return BuildDraftProgressDto(plan);
         }
@@ -609,6 +666,12 @@ public class TrainingPlanService : ITrainingPlanService
 
     private static TraineeWorkoutPlanProgressDto BuildDraftProgressDto(TrainingPlan plan)
     {
+        var coachName = !string.IsNullOrWhiteSpace(plan.OrderDetails?.CoachName)
+            ? plan.OrderDetails!.CoachName
+            : (!string.IsNullOrWhiteSpace(plan.Coach?.Coach?.FullName)
+                ? plan.Coach!.Coach!.FullName
+                : "Coach");
+
         return new TraineeWorkoutPlanProgressDto
         {
             TrainingPlanId = plan.TrainingPlanId,
@@ -622,8 +685,9 @@ public class TrainingPlanService : ITrainingPlanService
             StartDate = plan.StartDate,
             EndDate = plan.EndDate,
             CoachId = plan.CoachId,
-            CoachName = plan.Coach?.Coach?.FullName ?? "Coach",
+            CoachName = coachName,
             CoachAvatarUrl = plan.Coach?.Coach?.AvatarUrl,
+            AdherenceRate = 0,
             Weeks = new List<TraineeWorkoutWeekDto>()
         };
     }
@@ -642,7 +706,7 @@ public class TrainingPlanService : ITrainingPlanService
 
         var businessToday = GetBusinessToday();
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-        var created = false;
+        var pendingAdds = new List<(TrainingPlanExercise Exercise, WorkoutCompletionLog Log)>();
 
         foreach (var exercise in plan.TrainingPlanExercises ?? new List<TrainingPlanExercise>())
         {
@@ -671,22 +735,23 @@ public class TrainingPlanService : ITrainingPlanService
             };
 
             await _trainingPlanRepository.AddWorkoutLogAsync(newLog, ct);
-
-            exercise.WorkoutCompletionLogs ??= new List<WorkoutCompletionLog>();
-            exercise.WorkoutCompletionLogs.Add(newLog);
-
-            created = true;
+            pendingAdds.Add((exercise, newLog));
         }
 
-        if (created)
+        if (pendingAdds.Count > 0)
         {
             try
             {
                 await _unitOfWork.SaveChangesAsync(ct);
+                foreach (var (ex, log) in pendingAdds)
+                {
+                    ex.WorkoutCompletionLogs ??= new List<WorkoutCompletionLog>();
+                    ex.WorkoutCompletionLogs.Add(log);
+                }
             }
             catch (DbUpdateException)
             {
-                // Concurrent backfill inserted logs for the same day/trainee; safe to continue.
+                // Concurrent backfill inserted logs for the same day/trainee; safe to continue without mutating in-memory items.
             }
         }
     }
@@ -967,9 +1032,23 @@ public class TrainingPlanService : ITrainingPlanService
             throw new ValidationException("Notes cannot exceed 300 characters.");
         }
 
-        if (!string.IsNullOrWhiteSpace(dto.MediaUrl) && dto.MediaUrl.Length > 500)
+        if (!string.IsNullOrWhiteSpace(dto.MediaUrl))
         {
-            throw new ValidationException("MediaUrl cannot exceed 500 characters.");
+            var trimmedUrl = dto.MediaUrl.Trim();
+            if (trimmedUrl.Length > 500)
+            {
+                throw new ValidationException("MediaUrl cannot exceed 500 characters.");
+            }
+
+            if (!IsSafeHttpsMediaUrl(trimmedUrl))
+            {
+                throw new ValidationException("MediaUrl must be a valid HTTPS URL.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.MediaUrl) && string.IsNullOrWhiteSpace(dto.Notes))
+        {
+            throw new ValidationException("Please attach a proof photo/video or add workout notes before submitting.");
         }
 
         var exercise = await _trainingPlanRepository.GetExerciseByIdAsync(dto.TrainingPlanExerciseId, ct);
@@ -984,13 +1063,10 @@ public class TrainingPlanService : ITrainingPlanService
             throw new ForbiddenException("You are not authorized to submit completion for this exercise.");
         }
 
-        ValidateOrderStatusForTraineeAccess(exercise.TrainingPlan?.OrderDetails?.Order);
+        ValidateOrderStatusForCompletionWrite(exercise.TrainingPlan?.OrderDetails?.Order);
 
         var parentPlan = exercise.TrainingPlan;
-        if (parentPlan != null &&
-            (string.Equals(parentPlan.Status, "DRAFT", StringComparison.OrdinalIgnoreCase)
-             || string.Equals(parentPlan.Status, "PENDING_COACH", StringComparison.OrdinalIgnoreCase)
-             || string.Equals(parentPlan.Status, "DELETED", StringComparison.OrdinalIgnoreCase)))
+        if (parentPlan != null && !IsWorkoutPlanAccessibleStatus(parentPlan.Status))
         {
             throw new BusinessException("This training plan is not active yet.");
         }
@@ -1016,6 +1092,7 @@ public class TrainingPlanService : ITrainingPlanService
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         Guid logId;
         string? savedNotes = dto.Notes?.Trim();
+        string? normalizedNotes = string.IsNullOrWhiteSpace(savedNotes) ? null : savedNotes;
         string? mediaUrl = dto.MediaUrl?.Trim();
 
         if (existingLog != null)
@@ -1027,7 +1104,7 @@ public class TrainingPlanService : ITrainingPlanService
 
             existingLog.Status = "PENDING_REVIEW";
             existingLog.MediaUrl = mediaUrl;
-            if (savedNotes != null) existingLog.Notes = savedNotes;
+            if (dto.Notes != null) existingLog.Notes = normalizedNotes;
             existingLog.CoachFeedback = null;
             existingLog.ReviewedBy = null;
             existingLog.ReviewedAt = null;
@@ -1044,7 +1121,7 @@ public class TrainingPlanService : ITrainingPlanService
                 LogDate = scheduledDate ?? now,
                 Status = "PENDING_REVIEW",
                 MediaUrl = mediaUrl,
-                Notes = savedNotes,
+                Notes = normalizedNotes,
                 CreatedAt = now
             };
 
@@ -1054,36 +1131,56 @@ public class TrainingPlanService : ITrainingPlanService
 
         await _unitOfWork.SaveChangesAsync(ct);
 
+        var effectiveNotes = existingLog != null ? existingLog.Notes : normalizedNotes;
+
         // Send notification to Coach
         if (_notifications != null && parentPlan != null && parentPlan.CoachId != Guid.Empty)
         {
-            var coachId = parentPlan.CoachId;
-            var traineeName = parentPlan.OrderDetails?.Order?.Buyer?.FullName ?? "Trainee";
-            var packageTitle = parentPlan.OrderDetails?.PackageTitle ?? parentPlan.OrderDetails?.Package?.Title ?? parentPlan.Title ?? "Training Package";
-            var exerciseName = exercise.ExerciseName ?? "Exercise";
-
-            await _notifications.AddAsync(new Notification
+            try
             {
-                Id = Guid.NewGuid(),
-                UserId = coachId,
-                ActorId = traineeId,
-                ReferenceId = parentPlan.TrainingPlanId,
-                Type = "WORKOUT_COMPLETION_REQUESTED",
-                Description = $"Trainee {traineeName} submitted completion proof for workout \"{exerciseName}\" (Week {exercise.WeekNumber ?? 1}, Day {exercise.DayNumber ?? 1}) for package \"{packageTitle}\".",
-                IsRead = false,
-                CreatedAt = DateTime.UtcNow
-            }, ct);
+                var coachId = parentPlan.CoachId;
+                var traineeName = parentPlan.OrderDetails?.Order?.Buyer?.FullName ?? "Trainee";
+                var packageTitle = parentPlan.OrderDetails?.PackageTitle ?? parentPlan.OrderDetails?.Package?.Title ?? parentPlan.Title ?? "Training Package";
+                var exerciseName = exercise.ExerciseName ?? "Exercise";
+                var description = TruncateNotificationDescription(
+                    $"Trainee {traineeName} submitted completion proof for workout \"{exerciseName}\" (Week {exercise.WeekNumber ?? 1}, Day {exercise.DayNumber ?? 1}) for package \"{packageTitle}\".");
 
-            await _unitOfWork.SaveChangesAsync(ct);
+                await _notifications.AddAsync(new Notification
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = coachId,
+                    ActorId = traineeId,
+                    ReferenceId = parentPlan.TrainingPlanId,
+                    Type = "WORKOUT_COMPLETION_REQUESTED",
+                    Description = description,
+                    IsRead = false,
+                    CreatedAt = DateTime.UtcNow
+                }, ct);
+
+                await _unitOfWork.SaveChangesAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Notification failure must not break already-committed workout completion request.
+            }
         }
 
         // Fetch refreshed progress
         var plan = await _trainingPlanRepository.GetTraineePlanWithLogsAsync(
             exercise.TrainingPlan?.OrderDetailsId ?? Guid.Empty, traineeId, ct);
 
-        int totalCount = plan?.TrainingPlanExercises?.Count ?? 0;
-        int completedCount = plan?.TrainingPlanExercises?
-            .Count(e => e.WorkoutCompletionLogs?.Any(l => l.TraineeId == traineeId && l.Status == "COMPLETED") == true) ?? 0;
+        var scheduledExercises = (plan?.TrainingPlanExercises ?? new List<TrainingPlanExercise>())
+            .Where(e => !plan!.StartDate.HasValue ||
+                        ResolveScheduledDate(plan.StartDate, plan.EndDate, e.WeekNumber ?? 1, e.DayNumber ?? 1).HasValue)
+            .ToList();
+
+        int totalCount = scheduledExercises.Count;
+        int completedCount = scheduledExercises
+            .Count(e => e.WorkoutCompletionLogs?.Any(l => l.TraineeId == traineeId && string.Equals(l.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase)) == true);
         double percentage = totalCount > 0 ? Math.Round((double)completedCount / totalCount * 100, 1) : 0;
 
         return new WorkoutCompletionResultDto
@@ -1093,7 +1190,7 @@ public class TrainingPlanService : ITrainingPlanService
             WorkoutCompletionLogId = logId,
             CompletedAt = null,
             Status = "PENDING_REVIEW",
-            Notes = savedNotes,
+            Notes = effectiveNotes,
             MediaUrl = mediaUrl,
             CoachFeedback = null,
             ReviewedAt = null,
@@ -1162,7 +1259,12 @@ public class TrainingPlanService : ITrainingPlanService
             throw new ForbiddenException("You are not authorized to review exercises for this trainee.");
         }
 
-        ValidateOrderStatusForTraineeAccess(parentPlan.OrderDetails?.Order);
+        ValidateOrderStatusForCompletionWrite(parentPlan.OrderDetails?.Order);
+
+        if (!IsWorkoutPlanAccessibleStatus(parentPlan.Status))
+        {
+            throw new BusinessException("This training plan is not active.");
+        }
 
         var existingLog = await _trainingPlanRepository.GetWorkoutLogAsync(dto.TrainingPlanExerciseId, dto.TraineeId, ct);
         if (existingLog == null || string.Equals(existingLog.Status, "INCOMPLETE", StringComparison.OrdinalIgnoreCase))
@@ -1176,69 +1278,119 @@ public class TrainingPlanService : ITrainingPlanService
         }
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-        existingLog.Status = normalizedDecision;
-        existingLog.CoachFeedback = feedback;
-        existingLog.ReviewedBy = coachId;
-        existingLog.ReviewedAt = now;
         Guid logId = existingLog.WorkoutCompletionLogId;
+        int totalCount = 0;
+        int completedCount = 0;
+        double percentage = 0;
+        bool planJustCompleted = false;
 
-        await _unitOfWork.SaveChangesAsync(ct);
-
-        // Fetch refreshed progress for the parent plan
-        var plan = await _trainingPlanRepository.GetTraineePlanWithLogsAsync(
-            parentPlan.OrderDetailsId ?? Guid.Empty, dto.TraineeId, ct);
-
-        var scheduledExercises = (plan?.TrainingPlanExercises ?? new List<TrainingPlanExercise>())
-            .Where(e => !plan!.StartDate.HasValue ||
-                        ResolveScheduledDate(plan.StartDate, plan.EndDate, e.WeekNumber ?? 1, e.DayNumber ?? 1).HasValue)
-            .ToList();
-
-        int totalCount = scheduledExercises.Count;
-        int completedCount = scheduledExercises
-            .Count(e => e.WorkoutCompletionLogs?.Any(l => l.TraineeId == dto.TraineeId && string.Equals(l.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase)) == true);
-        double percentage = totalCount > 0 ? Math.Round((double)completedCount / totalCount * 100, 1) : 0;
-        bool isPlanFullyCompleted = totalCount > 0 && completedCount >= totalCount;
-
-        // Auto update TrainingPlan.Status to COMPLETED when 100% completed, or revert if rejected below 100%
-        if (isPlanFullyCompleted && !string.Equals(parentPlan.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+        await _unitOfWork.BeginTransactionAsync(ct);
+        try
         {
-            parentPlan.Status = "COMPLETED";
-            parentPlan.UpdatedAt = now;
+            existingLog.Status = normalizedDecision;
+            existingLog.CoachFeedback = feedback;
+            existingLog.ReviewedBy = coachId;
+            existingLog.ReviewedAt = now;
+
             await _unitOfWork.SaveChangesAsync(ct);
+
+            // Fetch refreshed progress for the parent plan
+            var plan = parentPlan.OrderDetailsId.HasValue
+                ? await _trainingPlanRepository.GetTraineePlanWithLogsAsync(parentPlan.OrderDetailsId.Value, dto.TraineeId, ct)
+                : null;
+
+            if (plan != null)
+            {
+                var scheduledExercises = (plan.TrainingPlanExercises ?? new List<TrainingPlanExercise>())
+                    .Where(e => !plan.StartDate.HasValue ||
+                                ResolveScheduledDate(plan.StartDate, plan.EndDate, e.WeekNumber ?? 1, e.DayNumber ?? 1).HasValue)
+                    .ToList();
+
+                totalCount = scheduledExercises.Count;
+                completedCount = scheduledExercises
+                    .Count(e => e.WorkoutCompletionLogs?.Any(l => l.TraineeId == dto.TraineeId && string.Equals(l.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase)) == true);
+                percentage = totalCount > 0 ? Math.Round((double)completedCount / totalCount * 100, 1) : 0;
+                bool isPlanFullyCompleted = totalCount > 0 && completedCount >= totalCount;
+
+                // Auto update TrainingPlan.Status to COMPLETED when 100% completed, or revert if rejected below 100%
+                if (isPlanFullyCompleted && !string.Equals(parentPlan.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+                {
+                    parentPlan.Status = "COMPLETED";
+                    parentPlan.UpdatedAt = now;
+                    planJustCompleted = true;
+                }
+                else if (!isPlanFullyCompleted && string.Equals(parentPlan.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+                {
+                    parentPlan.Status = "ACTIVE";
+                    parentPlan.UpdatedAt = now;
+                }
+            }
+
+            await _unitOfWork.CommitTransactionAsync(ct);
         }
-        else if (!isPlanFullyCompleted && string.Equals(parentPlan.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+        catch
         {
-            parentPlan.Status = "IN_PROGRESS";
-            parentPlan.UpdatedAt = now;
-            await _unitOfWork.SaveChangesAsync(ct);
+            await _unitOfWork.RollbackTransactionAsync(ct);
+            throw;
         }
 
         // Send Notification to Trainee
         if (_notifications != null)
         {
-            var coachName = parentPlan?.Coach?.Coach?.FullName ?? "Coach";
-            var exerciseName = exercise.ExerciseName ?? "Exercise";
-            var isApproved = normalizedDecision == "COMPLETED";
-
-            var notifDesc = isApproved
-                ? (string.IsNullOrWhiteSpace(feedback)
-                    ? $"Coach {coachName} approved workout \"{exerciseName}\"."
-                    : $"Coach {coachName} approved workout \"{exerciseName}\". Feedback: \"{feedback}\"")
-                : $"Coach {coachName} reviewed workout \"{exerciseName}\" as incomplete. Feedback: \"{feedback}\"";
-
-            await _notifications.AddAsync(new Notification
+            try
             {
-                Id = Guid.NewGuid(),
-                UserId = dto.TraineeId,
-                ActorId = coachId,
-                ReferenceId = parentPlan?.TrainingPlanId ?? exercise.TrainingPlanId,
-                Type = isApproved ? "WORKOUT_APPROVED" : "WORKOUT_REJECTED",
-                Description = notifDesc,
-                IsRead = false,
-                CreatedAt = DateTime.UtcNow
-            }, ct);
+                var coachName = parentPlan?.Coach?.Coach?.FullName ?? "Coach";
+                var exerciseName = exercise.ExerciseName ?? "Exercise";
+                var isApproved = normalizedDecision == "COMPLETED";
 
-            await _unitOfWork.SaveChangesAsync(ct);
+                var notifDesc = isApproved
+                    ? (string.IsNullOrWhiteSpace(feedback)
+                        ? $"Coach {coachName} approved workout \"{exerciseName}\"."
+                        : $"Coach {coachName} approved workout \"{exerciseName}\". Feedback: \"{feedback}\"")
+                    : $"Coach {coachName} reviewed workout \"{exerciseName}\" as incomplete. Feedback: \"{feedback}\"";
+
+                await _notifications.AddAsync(new Notification
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = dto.TraineeId,
+                    ActorId = coachId,
+                    ReferenceId = parentPlan?.TrainingPlanId ?? exercise.TrainingPlanId,
+                    Type = isApproved ? "WORKOUT_APPROVED" : "WORKOUT_REJECTED",
+                    Description = TruncateNotificationDescription(notifDesc),
+                    IsRead = false,
+                    CreatedAt = DateTime.UtcNow
+                }, ct);
+
+                if (planJustCompleted && parentPlan != null)
+                {
+                    var planTitle = parentPlan.OrderDetails?.PackageTitle
+                                    ?? parentPlan.OrderDetails?.Package?.Title
+                                    ?? parentPlan.Title
+                                    ?? "Training Plan";
+                    await _notifications.AddAsync(new Notification
+                    {
+                        Id = Guid.NewGuid(),
+                        UserId = dto.TraineeId,
+                        ActorId = coachId,
+                        ReferenceId = parentPlan.TrainingPlanId,
+                        Type = "TRAINING_PLAN_COMPLETED",
+                        Description = TruncateNotificationDescription(
+                            $"Congratulations! You have completed 100% of training plan \"{planTitle}\"."),
+                        IsRead = false,
+                        CreatedAt = DateTime.UtcNow
+                    }, ct);
+                }
+
+                await _unitOfWork.SaveChangesAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Notification failure must not break already-committed workout review.
+            }
         }
 
         return new WorkoutCompletionResultDto
@@ -1246,7 +1398,7 @@ public class TrainingPlanService : ITrainingPlanService
             TrainingPlanExerciseId = dto.TrainingPlanExerciseId,
             IsCompleted = normalizedDecision == "COMPLETED",
             WorkoutCompletionLogId = logId,
-            CompletedAt = normalizedDecision == "COMPLETED" ? existingLog.CreatedAt : null,
+            CompletedAt = normalizedDecision == "COMPLETED" ? existingLog.ReviewedAt : null,
             Status = normalizedDecision,
             Notes = existingLog.Notes,
             MediaUrl = existingLog.MediaUrl,
@@ -1389,6 +1541,12 @@ public class TrainingPlanService : ITrainingPlanService
         int missedCount = weeks.Sum(w => w.MissedExercises);
         double adherenceRate = PlanScheduleHelper.CalculateAdherenceRate(completedCount, missedCount, totalCount);
 
+        var coachName = !string.IsNullOrWhiteSpace(plan.OrderDetails?.CoachName)
+            ? plan.OrderDetails!.CoachName
+            : (!string.IsNullOrWhiteSpace(plan.Coach?.Coach?.FullName)
+                ? plan.Coach!.Coach!.FullName
+                : "Coach");
+
         return new TraineeWorkoutPlanProgressDto
         {
             TrainingPlanId = plan.TrainingPlanId,
@@ -1403,7 +1561,7 @@ public class TrainingPlanService : ITrainingPlanService
             StartDate = plan.StartDate,
             EndDate = plan.EndDate,
             CoachId = plan.CoachId,
-            CoachName = plan.Coach?.Coach?.FullName ?? "Coach",
+            CoachName = coachName,
             CoachAvatarUrl = plan.Coach?.Coach?.AvatarUrl,
             TotalExercisesCount = totalCount,
             CompletedExercisesCount = completedCount,
@@ -1414,14 +1572,14 @@ public class TrainingPlanService : ITrainingPlanService
     }
 
     private static List<TraineeWorkoutWeekDto> BuildWeeksBreakdown(
-        IEnumerable<TrainingPlanExercise> exercises,
+        IEnumerable<TrainingPlanExercise>? exercises,
         Guid? filterTraineeId,
         DateTime? planStartDate = null,
         DateTime? planEndDate = null)
     {
         var businessToday = GetBusinessToday();
         var weeks = new List<TraineeWorkoutWeekDto>();
-        var groupedByWeek = exercises
+        var groupedByWeek = (exercises ?? Enumerable.Empty<TrainingPlanExercise>())
             .GroupBy(e => e.WeekNumber ?? 1)
             .OrderBy(g => g.Key);
 
@@ -1490,7 +1648,7 @@ public class TrainingPlanService : ITrainingPlanService
                         VideoTutorial = ex.VideoTutorial != null ? MapVideoToDto(ex.VideoTutorial) : null,
                         IsCompleted = isCompleted,
                         WorkoutCompletionLogId = relevantLog?.WorkoutCompletionLogId,
-                        CompletedAt = relevantLog?.CreatedAt,
+                        CompletedAt = isCompleted ? relevantLog?.CreatedAt : null,
                         TraineeNotes = relevantLog?.Notes,
                         MediaUrl = relevantLog?.MediaUrl,
                         CoachFeedback = relevantLog?.CoachFeedback,
@@ -1500,9 +1658,12 @@ public class TrainingPlanService : ITrainingPlanService
                     });
                 }
 
+                var isPastDay = hasSchedule && scheduledDate.HasValue && scheduledDate.Value.Date < businessToday;
                 dayDto.TotalExercises = dayDto.Exercises.Count;
                 dayDto.CompletedExercises = dayDto.Exercises.Count(e => e.IsCompleted);
-                dayDto.MissedExercises = dayDto.Exercises.Count(e => string.Equals(e.Status, "INCOMPLETE", StringComparison.OrdinalIgnoreCase));
+                dayDto.MissedExercises = dayDto.Exercises.Count(e =>
+                    string.Equals(e.Status, "INCOMPLETE", StringComparison.OrdinalIgnoreCase)
+                    || (isPastDay && string.Equals(e.Status, "UNCOMPLETE", StringComparison.OrdinalIgnoreCase)));
 
                 // Every exercise of this day fell outside the plan range: drop the day too.
                 if (dayDto.TotalExercises == 0)
@@ -1650,5 +1811,12 @@ public class TrainingPlanService : ITrainingPlanService
     /// Returns null when the plan has no StartDate or the date exceeds plan EndDate.
     /// </summary>
     private static DateTime? ResolveScheduledDate(DateTime? planStartDate, DateTime? planEndDate, short weekNumber, short dayNumber)
-        => PlanScheduleHelper.ResolveScheduledDate(planStartDate, planEndDate, weekNumber, dayNumber);
+    {
+        if (weekNumber < 1 || dayNumber < 1 || dayNumber > 7)
+        {
+            return null;
+        }
+
+        return PlanScheduleHelper.ResolveScheduledDate(planStartDate, planEndDate, weekNumber, dayNumber);
+    }
 }

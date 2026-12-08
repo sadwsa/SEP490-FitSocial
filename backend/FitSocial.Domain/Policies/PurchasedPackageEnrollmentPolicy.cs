@@ -60,8 +60,16 @@ public static class PurchasedPackageEnrollmentPolicy
             refundStatus = "APPROVED";
         }
 
-        var plan = od.TrainingPlans?.OrderByDescending(p => p.CreatedAt).FirstOrDefault();
-        var mealPlan = od.MealPlans?.OrderByDescending(m => m.CreatedAt).FirstOrDefault();
+        var plan = od.TrainingPlans?
+            .Where(p => !IsIgnoredPlanStatus(p.Status))
+            .OrderByDescending(p => GetPlanPriority(p.Status))
+            .ThenByDescending(p => p.CreatedAt)
+            .FirstOrDefault();
+        var mealPlan = od.MealPlans?
+            .Where(m => !IsIgnoredPlanStatus(m.Status))
+            .OrderByDescending(m => GetPlanPriority(m.Status))
+            .ThenByDescending(m => m.CreatedAt)
+            .FirstOrDefault();
 
         var trainingPlanId = plan?.TrainingPlanId;
         var planStatus = plan?.Status;
@@ -81,7 +89,7 @@ public static class PurchasedPackageEnrollmentPolicy
         var mealCompleted = string.Equals(mealPlanStatus?.Trim(), "COMPLETED", StringComparison.OrdinalIgnoreCase);
         var isProgramCompleted = (pkgType == "WORKOUT" && planCompleted)
                               || (pkgType == "MEAL" && mealCompleted)
-                              || (pkgType == "BOTH" && planCompleted && (!mealPlanId.HasValue || mealCompleted));
+                              || (pkgType == "BOTH" && planCompleted && mealCompleted);
 
         string enrollmentStatus;
         int? remainingDays;
@@ -131,4 +139,15 @@ public static class PurchasedPackageEnrollmentPolicy
             mealPlanId,
             mealPlanStatus);
     }
+
+    private static bool IsIgnoredPlanStatus(string? status) =>
+        string.Equals(status?.Trim(), "DELETED", StringComparison.OrdinalIgnoreCase);
+
+    private static int GetPlanPriority(string? status) =>
+        status?.Trim().ToUpperInvariant() switch
+        {
+            "ACTIVE" or "PUBLISHED" or "COMPLETED" => 2,
+            "CANCELLED" => 0,
+            _ => 1
+        };
 }

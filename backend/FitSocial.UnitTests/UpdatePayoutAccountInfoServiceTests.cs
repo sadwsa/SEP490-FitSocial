@@ -627,25 +627,18 @@ public class UpdatePayoutAccountInfoServiceTests
     }
 
     [Fact]
-    public async Task UpdateAccountAsync_WhenAccountNameIsWhitespace_ShouldNormalizeToEmptyString()
+    public async Task UpdateAccountAsync_WhenAccountNameIsWhitespace_ShouldThrowValidationException()
     {
-        // Service UTCID12 - Boundary: Whitespace AccountName normalizes safely to string.Empty
+        // Service UTCID12 - Boundary: Whitespace AccountName is rejected cleanly instead of saving empty holder name
         var coachId = Guid.NewGuid();
         var bankId = Guid.NewGuid();
-        var cipher = new byte[] { 14, 15 };
-        var target = new CoachBankAccount { BankId = bankId, CoachId = coachId, BankCode = "VCB", EncryptedAccountNumber = cipher };
 
-        _mockBankRepo.Setup(r => r.ListByCoachIdAsync(coachId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<CoachBankAccount> { target });
-        _mockEncryption.Setup(e => e.Encrypt("1012345678", false)).Returns(cipher);
-        _mockEncryption.Setup(e => e.Decrypt(cipher)).Returns("1012345678");
-        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(accountName: "   ")));
 
-        var result = await _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(accountName: "   "));
-
-        Assert.True(result.Success);
-        Assert.Equal(string.Empty, target.AccountName);
-        Assert.Equal(string.Empty, result.Data!.AccountName);
+        Assert.Equal("Account holder name is required.", ex.Message);
+        _mockBankRepo.VerifyNoOtherCalls();
+        _mockUow.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -655,7 +648,7 @@ public class UpdatePayoutAccountInfoServiceTests
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             _service.UpdateAccountAsync(Guid.NewGuid(), Guid.NewGuid(), null!));
 
-        Assert.Equal("Account number is required.", ex.Message);
+        Assert.Equal("Bank account details are required.", ex.Message);
         _mockBankRepo.VerifyNoOtherCalls();
         _mockUow.VerifyNoOtherCalls();
     }
@@ -852,6 +845,205 @@ public class UpdatePayoutAccountInfoServiceTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             repo.ListByCoachIdAsync(Guid.NewGuid(), cts.Token));
+    }
+
+    #endregion
+
+    #region Hardening & Regression Tests (Security, Validation, Alias Duplicates, Notifications)
+
+    [Fact]
+    public async Task CoachesController_UpdateBankAccount_WhenUserClaimIsEmptyGuid_ShouldReturn401Unauthorized()
+    {
+        var mockBankService = new Mock<ICoachBankAccountService>();
+        var controller = CreateControllerWithClaims(
+            mockBankService,
+            new Claim(ClaimTypes.NameIdentifier, Guid.Empty.ToString()));
+
+        var actionResult = await controller.UpdateBankAccount(Guid.NewGuid(), CreateValidUpdateDto(), CancellationToken.None);
+
+        Assert.IsType<UnauthorizedObjectResult>(actionResult);
+        mockBankService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task UpdateAccountAsync_WhenCoachIdOrBankIdIsEmptyGuid_ShouldThrowWithoutCallingRepository()
+    {
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.UpdateAccountAsync(Guid.Empty, Guid.NewGuid(), CreateValidUpdateDto()));
+
+        await Assert.ThrowsAsync<NotFoundException>(() =>
+            _service.UpdateAccountAsync(Guid.NewGuid(), Guid.Empty, CreateValidUpdateDto()));
+
+        _mockBankRepo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task UpdateAccountAsync_WhenTargetAccountIsInactiveAndIsDefaultFalse_ShouldThrowValidationException()
+    {
+        var coachId = Guid.NewGuid();
+        var bankId = Guid.NewGuid();
+        var target = new CoachBankAccount
+        {
+            BankId = bankId,
+            CoachId = coachId,
+            BankCode = "970436",
+            IsActive = false,
+            EncryptedAccountNumber = new byte[] { 1, 2 }
+        };
+
+        _mockBankRepo.Setup(r => r.ListByCoachIdAsync(coachId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CoachBankAccount> { target });
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(isDefault: false)));
+
+        Assert.Equal("An inactive bank account cannot be updated.", ex.Message);
+        _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateAccountAsync_WhenDuplicateAcrossBankCodeAliasAndBin_ShouldThrowValidationException()
+    {
+        var coachId = Guid.NewGuid();
+        var targetBankId = Guid.NewGuid();
+        var otherBankId = Guid.NewGuid();
+        var otherCipher = new byte[] { 7, 7 };
+
+        var other = new CoachBankAccount
+        {
+            BankId = otherBankId,
+            CoachId = coachId,
+            BankCode = "VCB",
+            EncryptedAccountNumber = otherCipher
+        };
+        var target = new CoachBankAccount
+        {
+            BankId = targetBankId,
+            CoachId = coachId,
+            BankCode = "970407",
+            EncryptedAccountNumber = new byte[] { 8, 8 }
+        };
+
+        _mockBankRepo.Setup(r => r.ListByCoachIdAsync(coachId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CoachBankAccount> { other, target });
+        _mockEncryption.Setup(e => e.Decrypt(otherCipher)).Returns("1012345678");
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, targetBankId, CreateValidUpdateDto(bankCode: "970436", accountNumber: "1012345678")));
+
+        Assert.Equal("This bank account number already exists in your account list.", ex.Message);
+        _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateAccountAsync_ValidatesMaxLengthsInvalidCharsAndCollapsesAccountNameSpaces()
+    {
+        var coachId = Guid.NewGuid();
+        var bankId = Guid.NewGuid();
+        var cipher = new byte[] { 9, 10 };
+        var target = new CoachBankAccount
+        {
+            BankId = bankId,
+            CoachId = coachId,
+            BankCode = "VCB",
+            EncryptedAccountNumber = cipher
+        };
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(bankName: new string('A', 101))));
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(bankCode: "VCB-!")));
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(accountName: new string('A', 101))));
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(accountName: "NGUYEN @ VAN")));
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto(branch: new string('B', 101))));
+
+        _mockBankRepo.Setup(r => r.ListByCoachIdAsync(coachId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CoachBankAccount> { target });
+        _mockEncryption.Setup(e => e.Encrypt("1012345678", false)).Returns(cipher);
+        _mockEncryption.Setup(e => e.Decrypt(cipher)).Returns("1012345678");
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var result = await _service.UpdateAccountAsync(
+            coachId,
+            bankId,
+            CreateValidUpdateDto(accountName: "  Đặng   Văn   Hùng  "));
+
+        Assert.True(result.Success);
+        Assert.Equal("DANG VAN HUNG", result.Data!.AccountName);
+    }
+
+    [Fact]
+    public async Task UpdateAccountAsync_SendsSecurityNotificationAndIgnoresNotificationFailure()
+    {
+        var coachId = Guid.NewGuid();
+        var bankId = Guid.NewGuid();
+        var cipher = new byte[] { 11, 22 };
+        var target = new CoachBankAccount
+        {
+            BankId = bankId,
+            CoachId = coachId,
+            BankCode = "970436",
+            EncryptedAccountNumber = cipher
+        };
+
+        var mockNotifRepo = new Mock<INotificationRepository>();
+        var serviceWithNotif = new CoachBankAccountService(
+            _mockBankRepo.Object,
+            _mockCoachRepo.Object,
+            _mockEncryption.Object,
+            _mockUow.Object,
+            new Mock<IHttpClientFactory>().Object,
+            notificationRepository: mockNotifRepo.Object);
+
+        _mockBankRepo.Setup(r => r.ListByCoachIdAsync(coachId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CoachBankAccount> { target });
+        _mockEncryption.Setup(e => e.Encrypt("1012345678", false)).Returns(cipher);
+        _mockEncryption.Setup(e => e.Decrypt(cipher)).Returns("1012345678");
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var result = await serviceWithNotif.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto());
+
+        Assert.True(result.Success);
+        mockNotifRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.UserId == coachId &&
+            notif.Type == "PAYOUT_ACCOUNT_UPDATED" &&
+            notif.ReferenceId == bankId &&
+            notif.Description!.Contains("******5678")), It.IsAny<CancellationToken>()), Times.Once);
+
+        // Notification failure after bank update must still return success
+        mockNotifRepo.Setup(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Notification write failed"));
+
+        var fallbackResult = await serviceWithNotif.UpdateAccountAsync(coachId, bankId, CreateValidUpdateDto());
+        Assert.True(fallbackResult.Success);
+    }
+
+    [Fact]
+    public async Task LookupAccountNameAsync_WithMalformedBinOrAccountNumber_ShouldFailWithoutCallingHttp()
+    {
+        var mockHttpFactory = new Mock<IHttpClientFactory>();
+        var svc = new CoachBankAccountService(
+            _mockBankRepo.Object,
+            _mockCoachRepo.Object,
+            _mockEncryption.Object,
+            _mockUow.Object,
+            mockHttpFactory.Object);
+
+        var badBin = await svc.LookupAccountNameAsync("VCB", "1012345678");
+        var badAcct = await svc.LookupAccountNameAsync("970436", "123");
+
+        Assert.False(badBin.Success);
+        Assert.Equal("Invalid bank BIN or account number format.", badBin.Message);
+        Assert.False(badAcct.Success);
+        Assert.Equal("Invalid bank BIN or account number format.", badAcct.Message);
+        mockHttpFactory.VerifyNoOtherCalls();
     }
 
     #endregion

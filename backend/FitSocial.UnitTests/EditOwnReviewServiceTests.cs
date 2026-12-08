@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FitSocial.Application.DTOs.TrainingPackage;
 using FitSocial.Application.Exceptions;
 using FitSocial.Application.Interfaces;
 using FitSocial.Application.Services;
+using FitSocial.Domain.Constants;
 using FitSocial.Domain.Entities;
 using FitSocial.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -544,6 +546,225 @@ public class EditOwnReviewServiceTests
         var ex = await Assert.ThrowsAsync<NotFoundException>(() =>
             _service.UpdatePackageReviewAsync(routePackageId, reviewId, traineeId, dto));
         Assert.Equal("Review not found.", ex.Message);
+        _mockReviewRepo.Verify(r => r.Update(It.IsAny<Review>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID20 - Missing Rating (Rating = null) throws ValidationException")]
+    public async Task UTCID20_UpdatePackageReviewAsync_NullRating_ThrowsValidationException()
+    {
+        var dto = new UpdatePackageReviewDto { Rating = null, Comment = "Missing rating" };
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdatePackageReviewAsync(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), dto));
+        Assert.Equal("Rating must be between 1 and 5.", ex.Message);
+        _mockReviewRepo.Verify(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID21 - Editing review after coach has replied throws ValidationException")]
+    public async Task UTCID21_UpdatePackageReviewAsync_WhenCoachAlreadyReplied_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var review = CreateReview(reviewId, traineeId, packageId, rating: 5, comment: "Great coach!", isEdited: false);
+        review.Reply = "Thank you so much!";
+        var dto = new UpdatePackageReviewDto { Rating = 1, Comment = "Changed mind after reply" };
+
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdatePackageReviewAsync(packageId, reviewId, traineeId, dto));
+        Assert.Equal("Cannot edit a review after the coach has replied.", ex.Message);
+        _mockReviewRepo.Verify(r => r.Update(It.IsAny<Review>()), Times.Never);
+        _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory(DisplayName = "UTCID22 - Editing review when order status is REFUND_PENDING or REFUNDED throws refund ValidationException")]
+    [InlineData(PaymentConstants.OrderStatusRefundPending)]
+    [InlineData(PaymentConstants.OrderStatusRefunded)]
+    public async Task UTCID22_UpdatePackageReviewAsync_WhenOrderStatusRefundedOrPending_ThrowsValidationException(string orderStatus)
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var review = CreateReview(reviewId, traineeId, packageId, rating: 4, comment: "Initial", isEdited: false);
+        var order = new Order
+        {
+            OrderId = review.OrderId!.Value,
+            BuyerId = traineeId,
+            OrderStatus = orderStatus,
+            RefundRequests = new List<RefundRequest>()
+        };
+        var dto = new UpdatePackageReviewDto { Rating = 5, Comment = "Updated comment" };
+
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+        _mockOrderRepo.Setup(o => o.GetOrderByIdWithDetailsAsync(review.OrderId.Value, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdatePackageReviewAsync(packageId, reviewId, traineeId, dto));
+        Assert.Equal("Cannot submit or edit a review while a refund request is pending or approved.", ex.Message);
+        _mockReviewRepo.Verify(r => r.Update(It.IsAny<Review>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID23 - Legacy review with null PackageId throws NotFoundException")]
+    public async Task UTCID23_UpdatePackageReviewAsync_WhenReviewPackageIdIsNull_ThrowsNotFoundException()
+    {
+        var routePackageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var review = CreateReview(reviewId, traineeId, packageId: null, rating: 4, comment: "Legacy", isEdited: false);
+        review.PackageId = null;
+        var dto = new UpdatePackageReviewDto { Rating = 5, Comment = "Updated" };
+
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+
+        var ex = await Assert.ThrowsAsync<NotFoundException>(() =>
+            _service.UpdatePackageReviewAsync(routePackageId, reviewId, traineeId, dto));
+        Assert.Equal("Review not found.", ex.Message);
+        _mockReviewRepo.Verify(r => r.Update(It.IsAny<Review>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID24 - No-op edit (unchanged rating, comment, and images) throws ValidationException without setting IsEdited")]
+    public async Task UTCID24_UpdatePackageReviewAsync_NoOpEdit_ThrowsValidationExceptionAndDoesNotConsumeEditAllowance()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var review = CreateReview(reviewId, traineeId, packageId, rating: 4, comment: "Original comment", isEdited: false);
+        var existingMedia = new ReviewMedia
+        {
+            ReviewMediaId = Guid.NewGuid(),
+            ReviewId = reviewId,
+            MediaUrl = "https://cdn.example.com/p1.jpg",
+            SortOrder = 0
+        };
+        var dto = new UpdatePackageReviewDto
+        {
+            Rating = 4,
+            Comment = "  Original comment  ",
+            ImageUrls = new List<string> { "https://cdn.example.com/p1.jpg" }
+        };
+
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+        _mockReviewMediaRepo.Setup(m => m.GetMediaByReviewIdAsync(reviewId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ReviewMedia> { existingMedia });
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdatePackageReviewAsync(packageId, reviewId, traineeId, dto));
+        Assert.Equal("No changes were made to your review.", ex.Message);
+        Assert.False(review.IsEdited);
+        _mockReviewRepo.Verify(r => r.Update(It.IsAny<Review>()), Times.Never);
+        _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID25 - Editing review with new images persists Review and ReviewMedia atomically in one SaveChangesAsync call and deduplicates URLs")]
+    public async Task UTCID25_UpdatePackageReviewAsync_WithImages_SavesAtomicallyAndDeduplicatesUrls()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var review = CreateReview(reviewId, traineeId, packageId, rating: 3, comment: "Old", isEdited: false);
+        var oldMedia = new ReviewMedia
+        {
+            ReviewMediaId = Guid.NewGuid(),
+            ReviewId = reviewId,
+            MediaUrl = "https://cdn.example.com/old.jpg",
+            SortOrder = 0
+        };
+        var dto = new UpdatePackageReviewDto
+        {
+            Rating = 5,
+            Comment = "Updated with photos",
+            ImageUrls = new List<string>
+            {
+                "https://cdn.example.com/new1.jpg",
+                "https://cdn.example.com/new1.jpg",
+                "https://cdn.example.com/new2.jpg"
+            }
+        };
+
+        var events = new List<string>();
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+        _mockReviewMediaRepo.Setup(m => m.GetMediaByReviewIdAsync(reviewId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ReviewMedia> { oldMedia });
+        _mockReviewRepo.Setup(r => r.Update(It.IsAny<Review>())).Callback(() => events.Add("UpdateReview"));
+        _mockReviewMediaRepo.Setup(m => m.Remove(It.IsAny<ReviewMedia>())).Callback(() => events.Add("RemoveMedia"));
+        _mockReviewMediaRepo.Setup(m => m.AddAsync(It.IsAny<ReviewMedia>(), It.IsAny<CancellationToken>()))
+            .Callback(() => events.Add("AddMedia"))
+            .Returns(Task.CompletedTask);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Callback(() => events.Add("SaveChanges"))
+            .ReturnsAsync(1);
+
+        var result = await _service.UpdatePackageReviewAsync(packageId, reviewId, traineeId, dto);
+
+        Assert.True(result.Success);
+        Assert.Equal(new[] { "UpdateReview", "RemoveMedia", "AddMedia", "AddMedia", "SaveChanges" }, events);
+        _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact(DisplayName = "UTCID26 - Update email converts multiline newlines to <br/> and omits blockquote when comment is empty")]
+    public async Task UTCID26_UpdatePackageReviewAsync_EmailFormatting_HandlesMultilineAndEmptyComment()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var review = CreateReview(reviewId, traineeId, packageId, rating: 3, comment: "Old", isEdited: false);
+
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+        _mockUserRepo.Setup(u => u.GetByIdAsync(review.CoachId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new User { UserId = review.CoachId, FullName = "Coach Alex", Email = "coach@example.com" });
+        _mockUserRepo.Setup(u => u.GetByIdAsync(traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new User { UserId = traineeId, FullName = "Trainee Bo" });
+        _mockPackageRepo.Setup(p => p.GetByIdAsync(packageId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TrainingPackage { PackageId = packageId, CoachId = review.CoachId, Title = "Pro Cut" });
+
+        // Case 1: multiline comment
+        var multilineDto = new UpdatePackageReviewDto { Rating = 5, Comment = "Line A & B\nLine C" };
+        await _service.UpdatePackageReviewAsync(packageId, reviewId, traineeId, multilineDto);
+
+        _mockEmailService.Verify(e => e.SendEmailAsync(
+            "coach@example.com",
+            It.IsAny<string>(),
+            It.Is<string>(body => body.Contains("Line A &amp; B<br/>Line C") && body.Contains("<blockquote"))), Times.Once);
+
+        // Case 2: empty/whitespace comment omits blockquote
+        review.IsEdited = false;
+        var emptyDto = new UpdatePackageReviewDto { Rating = 4, Comment = "   " };
+        await _service.UpdatePackageReviewAsync(packageId, reviewId, traineeId, emptyDto);
+
+        _mockEmailService.Verify(e => e.SendEmailAsync(
+            "coach@example.com",
+            It.IsAny<string>(),
+            It.Is<string>(body => !body.Contains("<blockquote"))), Times.Once);
+    }
+
+    [Fact(DisplayName = "UTCID27 - Editing review when coach is locked or suspended throws ValidationException")]
+    public async Task UTCID27_UpdatePackageReviewAsync_WhenCoachSuspendedOrLocked_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var reviewId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var review = CreateReview(reviewId, traineeId, packageId, rating: 4, comment: "Old", isEdited: false);
+        var dto = new UpdatePackageReviewDto { Rating = 5, Comment = "Updated" };
+
+        _mockReviewRepo.Setup(r => r.GetByIdAsync(reviewId, It.IsAny<CancellationToken>())).ReturnsAsync(review);
+        _mockPackageRepo.Setup(p => p.GetByIdAsync(packageId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TrainingPackage
+            {
+                PackageId = packageId,
+                CoachId = review.CoachId,
+                Coach = new CoachProfile
+                {
+                    CoachId = review.CoachId,
+                    ApprovalStatus = CoachConstants.ApprovalStatusApproved,
+                    Status = CoachConstants.StatusSuspended
+                }
+            });
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.UpdatePackageReviewAsync(packageId, reviewId, traineeId, dto));
+        Assert.Equal("Coach of this package is not available for review.", ex.Message);
         _mockReviewRepo.Verify(r => r.Update(It.IsAny<Review>()), Times.Never);
     }
 

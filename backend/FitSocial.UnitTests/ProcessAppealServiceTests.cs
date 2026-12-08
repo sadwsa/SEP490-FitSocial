@@ -264,12 +264,27 @@ public class ProcessAppealServiceTests
 
     #region ReportService.ReviewAppealAsync (UTCID01 - UTCID20)
 
+    private User SetupActiveStaff(Guid staffId, string role = RoleConstants.Staff, bool isLocked = false, CancellationToken token = default)
+    {
+        var staff = new User
+        {
+            UserId = staffId,
+            RoleCode = role,
+            IsLocked = isLocked,
+            FullName = "Staff Reviewer"
+        };
+        _mockUserRepo.Setup(u => u.GetByIdAsync(staffId, token == default ? It.IsAny<CancellationToken>() : token))
+            .ReturnsAsync(staff);
+        return staff;
+    }
+
     [Fact]
     public async Task ReviewAppealAsync_WhenApprovedBasic_ShouldUpdateReportAppealsNotifyAndSave()
     {
         // Service UTCID01 - Normal: Approving appeal updates Report, PENDING Appeal, sends notification, and saves
         var reportId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var reportedUserId = Guid.NewGuid();
         var pendingAppeal = new Appeal { AppealId = Guid.NewGuid(), ReportId = reportId, Status = "PENDING" };
 
@@ -324,6 +339,7 @@ public class ProcessAppealServiceTests
         // Service UTCID02 - Normal: RemoveViolation=true decrements WarningCount (2 -> 1)
         var reportId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var userId = Guid.NewGuid();
 
         var report = new Report { ReportId = reportId, ReportedUserId = userId, AppealStatus = "PENDING" };
@@ -350,6 +366,7 @@ public class ProcessAppealServiceTests
         // Service UTCID03 - Normal: UnblockAccount=true unlocks locked user and clears LockedBy
         var reportId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var userId = Guid.NewGuid();
 
         var report = new Report { ReportId = reportId, ReportedUserId = userId, AppealStatus = "PENDING" };
@@ -379,6 +396,7 @@ public class ProcessAppealServiceTests
         // Service UTCID04 - Normal: UnblockAccount=true reactivates BLOCKED CoachProfile to ACTIVE
         var reportId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var coachId = Guid.NewGuid();
 
         var report = new Report { ReportId = reportId, ReportedUserId = coachId, AppealStatus = "PENDING" };
@@ -408,6 +426,7 @@ public class ProcessAppealServiceTests
         // Service UTCID05 - Normal: Trimmed/lowercase " rejected " sets REJECTED, sends reject notification, and ignores RemoveViolation/UnblockAccount
         var reportId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var userId = Guid.NewGuid();
 
         var report = new Report { ReportId = reportId, ReportedUserId = userId, AppealStatus = "PENDING" };
@@ -425,7 +444,7 @@ public class ProcessAppealServiceTests
 
         Assert.True(result.Success);
         Assert.Equal("REJECTED", report.AppealStatus);
-        _mockUserRepo.Verify(u => u.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockUserRepo.Verify(u => u.GetByIdAsync(userId, It.IsAny<CancellationToken>()), Times.Never);
         _mockCoachProfileRepo.Verify(c => c.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
             notif.Description == "Your report appeal has been reviewed and rejected."), It.IsAny<CancellationToken>()), Times.Once);
@@ -438,6 +457,7 @@ public class ProcessAppealServiceTests
         // Service UTCID06 - Normal: Only Appeals with Status=="PENDING" are updated; others remain unchanged
         var reportId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var pendingAppeal = new Appeal { AppealId = Guid.NewGuid(), Status = "PENDING" };
         var oldWithdrawnAppeal = new Appeal { AppealId = Guid.NewGuid(), Status = "WITHDRAWN", ReviewNote = "Original" };
 
@@ -473,6 +493,7 @@ public class ProcessAppealServiceTests
         var token = cts.Token;
         var reportId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId, token: token);
         var coachId = Guid.NewGuid();
 
         var report = new Report { ReportId = reportId, ReportedUserId = coachId, AppealStatus = "PENDING" };
@@ -503,6 +524,8 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID08 - Boundary: WarningCount == 0 remains 0 when RemoveViolation=true
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var userId = Guid.NewGuid();
         var report = new Report { ReportId = reportId, ReportedUserId = userId, AppealStatus = "PENDING" };
         var user = new User { UserId = userId, WarningCount = 0 };
@@ -511,7 +534,7 @@ public class ProcessAppealServiceTests
         _mockUserRepo.Setup(u => u.GetByIdAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(user);
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
-        var result = await _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto
+        var result = await _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
         {
             AppealStatus = "APPROVED",
             RemoveViolation = true
@@ -526,6 +549,8 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID09 - Boundary: WarningCount == 1 decrements cleanly to 0
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var userId = Guid.NewGuid();
         var report = new Report { ReportId = reportId, ReportedUserId = userId, AppealStatus = "PENDING" };
         var user = new User { UserId = userId, WarningCount = 1 };
@@ -534,7 +559,7 @@ public class ProcessAppealServiceTests
         _mockUserRepo.Setup(u => u.GetByIdAsync(userId, It.IsAny<CancellationToken>())).ReturnsAsync(user);
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
-        var result = await _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto
+        var result = await _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
         {
             AppealStatus = "APPROVED",
             RemoveViolation = true
@@ -549,6 +574,8 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID10 - Boundary: UnblockAccount=true when IsLocked=false and CoachProfile.Status="ACTIVE" performs no unintended mutation
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var coachId = Guid.NewGuid();
         var report = new Report { ReportId = reportId, ReportedUserId = coachId, AppealStatus = "PENDING" };
         var user = new User { UserId = coachId, IsLocked = false, UpdatedAt = null };
@@ -559,7 +586,7 @@ public class ProcessAppealServiceTests
         _mockCoachProfileRepo.Setup(c => c.GetByIdAsync(coachId, It.IsAny<CancellationToken>())).ReturnsAsync(profile);
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
-        var result = await _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto
+        var result = await _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
         {
             AppealStatus = "APPROVED",
             UnblockAccount = true
@@ -577,12 +604,14 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID11 - Boundary: ReportedUserId == null skips Notification and User/CoachProfile updates safely
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var report = new Report { ReportId = reportId, ReportedUserId = null, AppealStatus = "PENDING" };
 
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
-        var result = await _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto
+        var result = await _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
         {
             AppealStatus = "APPROVED",
             RemoveViolation = true,
@@ -591,7 +620,7 @@ public class ProcessAppealServiceTests
 
         Assert.True(result.Success);
         _mockNotificationRepo.VerifyNoOtherCalls();
-        _mockUserRepo.VerifyNoOtherCalls();
+        _mockUserRepo.Verify(u => u.GetByIdAsync(It.Is<Guid>(id => id != staffId), It.IsAny<CancellationToken>()), Times.Never);
         _mockCoachProfileRepo.VerifyNoOtherCalls();
         _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
@@ -599,22 +628,24 @@ public class ProcessAppealServiceTests
     [Fact]
     public async Task ReviewAppealAsync_WhenAppealReviewNoteIsNullAndAppealsEmpty_ShouldSucceed()
     {
-        // Service UTCID12 - Boundary: Null AppealReviewNote and empty Appeals list handled safely when PENDING
+        // Service UTCID12 - Boundary: Null AppealReviewNote and empty Appeals list handled safely when APPROVED
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var report = new Report { ReportId = reportId, AppealStatus = "PENDING", Appeals = new List<Appeal>() };
 
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
-        var result = await _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto
+        var result = await _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
         {
-            AppealStatus = "REJECTED",
+            AppealStatus = "APPROVED",
             AppealReviewNote = null
         });
 
         Assert.True(result.Success);
         Assert.Null(report.AppealReviewNote);
-        Assert.Equal("REJECTED", report.AppealStatus);
+        Assert.Equal("APPROVED", report.AppealStatus);
     }
 
     [Fact]
@@ -622,12 +653,18 @@ public class ProcessAppealServiceTests
     {
         // Abnormal: Non-pending (null) appeal cannot be reviewed
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var report = new Report { ReportId = reportId, AppealStatus = null, Appeals = new List<Appeal>() };
 
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto { AppealStatus = "REJECTED" }));
+            _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
+            {
+                AppealStatus = "REJECTED",
+                AppealReviewNote = "Not applicable."
+            }));
 
         Assert.Contains("Only pending appeals", ex.Message);
         _mockUow.VerifyNoOtherCalls();
@@ -638,12 +675,18 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID13 - Boundary: Case-insensitive re-review guard blocks lowercase "approved"
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         var report = new Report { ReportId = reportId, AppealStatus = "approved" };
 
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto { AppealStatus = "REJECTED" }));
+            _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
+            {
+                AppealStatus = "REJECTED",
+                AppealReviewNote = "Denied."
+            }));
 
         Assert.Contains("already been reviewed", ex.Message);
         _mockUow.VerifyNoOtherCalls();
@@ -691,11 +734,13 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID17 - Abnormal: Report missing in repository -> NotFoundException
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>()))
             .ReturnsAsync((Report?)null);
 
         var ex = await Assert.ThrowsAsync<NotFoundException>(() =>
-            _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto { AppealStatus = "APPROVED" }));
+            _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto { AppealStatus = "APPROVED" }));
 
         Assert.Equal("Report not found.", ex.Message);
         _mockUow.VerifyNoOtherCalls();
@@ -706,11 +751,13 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID18 - Abnormal: Appeal already REJECTED blocks re-review -> BusinessException
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Report { ReportId = reportId, AppealStatus = "REJECTED" });
 
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
-            _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto { AppealStatus = "APPROVED" }));
+            _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto { AppealStatus = "APPROVED" }));
 
         Assert.Contains("already been reviewed (REJECTED)", ex.Message);
         _mockUow.VerifyNoOtherCalls();
@@ -721,13 +768,19 @@ public class ProcessAppealServiceTests
     {
         // Service UTCID19 - Abnormal: Database failure during SaveChangesAsync propagates
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Report { ReportId = reportId, AppealStatus = "PENDING" });
         _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("DB commit failed"));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto { AppealStatus = "REJECTED" }));
+            _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
+            {
+                AppealStatus = "REJECTED",
+                AppealReviewNote = "Insufficient proof."
+            }));
 
         Assert.Equal("DB commit failed", ex.Message);
     }
@@ -739,12 +792,14 @@ public class ProcessAppealServiceTests
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId, token: cts.Token);
 
         _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, cts.Token))
             .ThrowsAsync(new OperationCanceledException(cts.Token));
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            _service.ReviewAppealAsync(reportId, Guid.NewGuid(), new ReviewAppealRequestDto { AppealStatus = "APPROVED" }, cts.Token));
+            _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto { AppealStatus = "APPROVED" }, cts.Token));
     }
 
     #endregion
@@ -881,6 +936,145 @@ public class ProcessAppealServiceTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             repo.GetReportWithDetailsByIdAsync(Guid.NewGuid(), cts.Token));
+    }
+
+    #endregion
+
+    #region Hardening & Regression Tests (Reviewer Authorization, DTO Default, Validation, AuditLog, XSS Media)
+
+    [Fact]
+    public async Task ReviewAppealAsync_WhenDtoUsesDefaultStatus_ShouldThrowValidationException()
+    {
+        var dto = new ReviewAppealRequestDto();
+        Assert.Equal(string.Empty, dto.AppealStatus);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReviewAppealAsync(Guid.NewGuid(), Guid.NewGuid(), dto));
+
+        Assert.Equal("AppealStatus is required.", ex.Message);
+        _mockReportRepo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReviewAppealAsync_WhenReviewerIsEmptyMissingLockedOrNonStaff_ShouldThrowForbiddenException()
+    {
+        var reportId = Guid.NewGuid();
+        var req = new ReviewAppealRequestDto { AppealStatus = "APPROVED" };
+
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewAppealAsync(reportId, Guid.Empty, req));
+
+        var missingId = Guid.NewGuid();
+        _mockUserRepo.Setup(u => u.GetByIdAsync(missingId, It.IsAny<CancellationToken>())).ReturnsAsync((User?)null);
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewAppealAsync(reportId, missingId, req));
+
+        var lockedStaffId = Guid.NewGuid();
+        SetupActiveStaff(lockedStaffId, RoleConstants.Staff, isLocked: true);
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewAppealAsync(reportId, lockedStaffId, req));
+
+        var traineeId = Guid.NewGuid();
+        SetupActiveStaff(traineeId, RoleConstants.Trainee, isLocked: false);
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewAppealAsync(reportId, traineeId, req));
+
+        _mockReportRepo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReviewAppealAsync_WhenRejectedWithoutNote_ShouldThrowValidationException()
+    {
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReviewAppealAsync(Guid.NewGuid(), Guid.NewGuid(), new ReviewAppealRequestDto
+            {
+                AppealStatus = "REJECTED",
+                AppealReviewNote = "   "
+            }));
+
+        _mockReportRepo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReviewAppealAsync_WhenApprovingAppealOnUnresolvedReport_ShouldThrowBusinessException()
+    {
+        var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        SetupActiveStaff(staffId);
+
+        _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Report { ReportId = reportId, Status = "PENDING", AppealStatus = "PENDING" });
+
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto { AppealStatus = "APPROVED" }));
+
+        _mockUow.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReviewAppealAsync_WhenRejectedWithTrueFlags_ShouldLogFalseActionFlagsInAuditLog()
+    {
+        var reportId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        SetupActiveStaff(staffId, RoleConstants.Admin);
+
+        var report = new Report { ReportId = reportId, ReportedUserId = userId, Status = "RESOLVED", AppealStatus = "PENDING" };
+        _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>())).ReturnsAsync(report);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var mockAudit = new Mock<IAuditLogService>();
+        object? capturedNewValue = null;
+        mockAudit.Setup(a => a.LogAsync(
+                staffId, "APPEAL_REJECTED", "ReportAppeal", reportId.ToString(),
+                It.IsAny<string?>(), It.IsAny<object?>(), It.IsAny<object?>(),
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid?, string, string, string?, string?, object?, object?, string?, string?, CancellationToken>(
+                (_, _, _, _, _, _, newVal, _, _, _) => capturedNewValue = newVal)
+            .ReturnsAsync(new AuditLog());
+
+        var svc = new ReportService(
+            _mockReportRepo.Object,
+            _mockUserRepo.Object,
+            _mockUow.Object,
+            _mockOrderRepo.Object,
+            _mockCoachProfileRepo.Object,
+            _mockNotificationRepo.Object,
+            null!,
+            null,
+            mockAudit.Object);
+
+        await svc.ReviewAppealAsync(reportId, staffId, new ReviewAppealRequestDto
+        {
+            AppealStatus = "REJECTED",
+            AppealReviewNote = "Violation remains valid.",
+            RemoveViolation = true,
+            UnblockAccount = true
+        });
+
+        Assert.NotNull(capturedNewValue);
+        var json = System.Text.Json.JsonSerializer.Serialize(capturedNewValue);
+        Assert.Contains("\"removeViolation\":false", json);
+        Assert.Contains("\"unblockAccount\":false", json);
+    }
+
+    [Fact]
+    public async Task SubmitAppealAsync_WithUnsafeMediaUrl_ShouldThrowValidationException()
+    {
+        var reportId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        _mockReportRepo.Setup(r => r.GetReportWithDetailsByIdAsync(reportId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Report { ReportId = reportId, ReportedUserId = userId, Status = "RESOLVED" });
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitAppealAsync(reportId, userId, new SubmitAppealRequestDto
+            {
+                AppealContent = "I have evidence showing the post is compliant.",
+                MediaUrls = new List<string> { "javascript:alert(document.cookie)" }
+            }));
+
+        Assert.Equal("Invalid appeal evidence URL.", ex.Message);
+        _mockUow.VerifyNoOtherCalls();
     }
 
     #endregion

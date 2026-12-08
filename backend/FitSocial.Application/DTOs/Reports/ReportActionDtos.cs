@@ -17,7 +17,7 @@ public class ReviewAppealRequestDto
 {
     [Required]
     [StringLength(30)]
-    public string AppealStatus { get; set; } = "APPROVED"; // APPROVED, REJECTED
+    public string AppealStatus { get; set; } = string.Empty; // APPROVED, REJECTED
 
     [StringLength(1000)]
     public string? AppealReviewNote { get; set; }

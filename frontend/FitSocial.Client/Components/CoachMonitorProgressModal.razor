@@ -1,3 +1,4 @@
+@using System.Globalization
 @using FitSocial.Client.Models.TrainingPlans
 @using FitSocial.Client.Services.TrainingPlans
 @inject ITrainingPlanClientService TrainingPlanService
@@ -59,7 +60,7 @@
                                 <span class="text-[11px] text-blue-700 font-medium">(@progressData.CompletedExercisesCount/@progressData.TotalExercisesCount)</span>
                             </div>
                             <div class="w-full bg-blue-200/80 h-1.5 rounded-full overflow-hidden mt-2">
-                                <div class="bg-blue-600 h-full rounded-full transition-all duration-500" style="width: @($"{progressData.ProgressPercentage}%")"></div>
+                                <div class="bg-blue-600 h-full rounded-full transition-all duration-500" style="width: @(progressData.ProgressPercentage.ToString(CultureInfo.InvariantCulture))%"></div>
                             </div>
                         </div>
 
@@ -70,7 +71,7 @@
                                 <span class="text-[11px] text-purple-700 font-medium">attendance</span>
                             </div>
                             <div class="w-full bg-purple-200/80 h-1.5 rounded-full overflow-hidden mt-2">
-                                <div class="bg-purple-600 h-full rounded-full transition-all duration-500" style="width: @($"{progressData.AdherenceRate}%")"></div>
+                                <div class="bg-purple-600 h-full rounded-full transition-all duration-500" style="width: @(progressData.AdherenceRate.ToString(CultureInfo.InvariantCulture))%"></div>
                             </div>
                         </div>
 
@@ -125,7 +126,7 @@
                                             <span class="text-[11px] text-gray-500">(@week.CompletedExercises/@week.TotalExercises completed)</span>
                                         </div>
                                         <div class="w-24 bg-gray-200 h-1.5 rounded-full overflow-hidden">
-                                            <div class="bg-emerald-500 h-full rounded-full" style="width: @($"{week.ProgressPercentage}%")"></div>
+                                            <div class="bg-emerald-500 h-full rounded-full" style="width: @(week.ProgressPercentage.ToString(CultureInfo.InvariantCulture))%"></div>
                                         </div>
                                     </div>
 
@@ -190,10 +191,13 @@
                                                                 </div>
                                                             }
 
-                                                            @if (!string.IsNullOrWhiteSpace(ex.MediaUrl))
+                                                            @{
+                                                                var safeExProofUrl = GetSafeHttpsUrl(ex.MediaUrl);
+                                                            }
+                                                            @if (safeExProofUrl != null)
                                                             {
                                                                 <div class="mt-1.5 pt-1.5 border-t border-gray-100 flex items-center justify-between">
-                                                                    <a href="@ex.MediaUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-700 underline font-bold flex items-center gap-1 text-[10px]">
+                                                                    <a href="@safeExProofUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-700 underline font-bold flex items-center gap-1 text-[10px]">
                                                                         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
                                                                         View Proof
                                                                     </a>
@@ -249,10 +253,18 @@
                                     @foreach (var log in progressData.RecentLogs)
                                     {
                                         bool isMissed = string.Equals(log.Status, "INCOMPLETE", StringComparison.OrdinalIgnoreCase);
+                                        bool isPendingReview = string.Equals(log.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase);
+                                        bool isUncomplete = string.Equals(log.Status, "UNCOMPLETE", StringComparison.OrdinalIgnoreCase);
+                                        var iconClass = isMissed || isUncomplete
+                                            ? "bg-rose-50 text-rose-600"
+                                            : isPendingReview
+                                                ? "bg-amber-50 text-amber-600"
+                                                : "bg-emerald-50 text-emerald-600";
+                                        var iconSymbol = isMissed ? "!" : isUncomplete ? "✕" : isPendingReview ? "⏳" : "✓";
                                         <div class="p-3.5 hover:bg-gray-50 transition flex items-center justify-between gap-3 text-xs">
                                             <div class="flex items-center gap-3">
-                                                <div class="w-8 h-8 rounded-lg flex items-center justify-center font-bold @(isMissed ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600")">
-                                                    @(isMissed ? "!" : "✓")
+                                                <div class="w-8 h-8 rounded-lg flex items-center justify-center font-bold @iconClass">
+                                                    @iconSymbol
                                                 </div>
                                                 <div>
                                                     <div class="flex items-center gap-2">
@@ -281,9 +293,12 @@
                                                             @(isMissed ? "Missed reason: " : "Trainee note: ") "@log.Notes"
                                                         </p>
                                                     }
-                                                    @if (!string.IsNullOrWhiteSpace(log.MediaUrl))
+                                                    @{
+                                                        var safeLogProofUrl = GetSafeHttpsUrl(log.MediaUrl);
+                                                    }
+                                                    @if (safeLogProofUrl != null)
                                                     {
-                                                        <a href="@log.MediaUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-700 underline font-semibold text-[10px] block mt-0.5">
+                                                        <a href="@safeLogProofUrl" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-700 underline font-semibold text-[10px] block mt-0.5">
                                                             View proof photo/video
                                                         </a>
                                                     }
@@ -296,7 +311,7 @@
                                                 </div>
                                             </div>
                                             <span class="text-[11px] text-gray-400 font-medium flex-shrink-0">
-                                                @DateTime.SpecifyKind(log.CompletedAt, DateTimeKind.Utc).ToLocalTime().ToString("MMM dd, yyyy HH:mm")
+                                                @FormatLocalDateTime(log.CompletedAt)
                                             </span>
                                         </div>
                                     }
@@ -333,17 +348,20 @@
                             <p class="text-[11px] text-gray-500">Exercise: @reviewingExercise.ExerciseName</p>
                         </div>
                     </div>
-                    <button type="button" @onclick="() => showReviewModal = false" class="w-7 h-7 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-500 flex items-center justify-center cursor-pointer">
+                    <button type="button" @onclick="() => showReviewModal = false" disabled="@isSubmittingReview" class="w-7 h-7 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-500 flex items-center justify-center cursor-pointer disabled:opacity-50">
                         &times;
                     </button>
                 </div>
 
                 <div class="p-5 flex flex-col gap-4 text-xs">
-                    @if (!string.IsNullOrWhiteSpace(reviewingExercise.MediaUrl))
+                    @{
+                        var safeReviewMediaUrl = GetSafeHttpsUrl(reviewingExercise.MediaUrl);
+                    }
+                    @if (safeReviewMediaUrl != null)
                     {
                         <div class="p-2.5 bg-blue-50 border border-blue-200 rounded-xl flex items-center justify-between text-blue-900">
                             <span class="font-medium">Trainee Proof:</span>
-                            <a href="@reviewingExercise.MediaUrl" target="_blank" rel="noopener noreferrer" class="font-bold underline text-blue-700 hover:text-blue-800">
+                            <a href="@safeReviewMediaUrl" target="_blank" rel="noopener noreferrer" class="font-bold underline text-blue-700 hover:text-blue-800">
                                 Open photo / video
                             </a>
                         </div>
@@ -370,6 +388,7 @@
                             }
                         </label>
                         <textarea @bind="reviewFeedback"
+                                  @bind:event="oninput"
                                   maxlength="500"
                                   rows="3"
                                   placeholder="@(reviewDecision == "COMPLETED" ? "e.g. Excellent form and execution, keep it up!" : "e.g. Back arched slightly on the last 2 reps, focus on core bracing and resubmit video...")"
@@ -434,11 +453,29 @@
     private string? reviewModalError;
     private bool isSubmittingReview = false;
 
+    private static string? GetSafeHttpsUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var trimmed = url.Trim();
+        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : null;
+    }
+
+    private static string FormatLocalDateTime(DateTime dt)
+    {
+        var local = dt.Kind == DateTimeKind.Local
+            ? dt
+            : DateTime.SpecifyKind(dt, DateTimeKind.Utc).ToLocalTime();
+        return local.ToString("MMM dd, yyyy HH:mm");
+    }
+
     private void OpenCoachReviewModal(TraineeWorkoutExerciseDto ex, bool isApproved)
     {
         reviewingExercise = ex;
         reviewDecision = isApproved ? "COMPLETED" : "UNCOMPLETE";
-        reviewFeedback = ex.CoachFeedback;
+        reviewFeedback = string.Empty;
         reviewModalError = null;
         showReviewModal = true;
     }
@@ -451,6 +488,12 @@
         if (reviewDecision == "UNCOMPLETE" && string.IsNullOrWhiteSpace(reviewFeedback))
         {
             reviewModalError = "Please provide feedback explaining why the workout was marked uncomplete.";
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(reviewFeedback) && reviewFeedback.Trim().Length > 500)
+        {
+            reviewModalError = "Feedback cannot exceed 500 characters.";
             return;
         }
 
@@ -481,9 +524,9 @@
                 reviewModalError = res.Message ?? "An error occurred while reviewing the workout.";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            reviewModalError = $"Error: {ex.Message}";
+            reviewModalError = "An unexpected error occurred while submitting your review. Please try again.";
         }
         finally
         {
@@ -517,6 +560,13 @@
             _loadedOrderDetailsId = OrderDetailsId;
             await LoadProgressAsync();
         }
+        else if (OrderDetailsId == Guid.Empty && !_wasOpen)
+        {
+            _wasOpen = true;
+            _loadedOrderDetailsId = Guid.Empty;
+            isLoading = false;
+            errorMessage = "Invalid order details reference.";
+        }
     }
 
     private async Task LoadProgressAsync()
@@ -535,9 +585,9 @@
                 errorMessage = res.Message ?? "Failed to load trainee workout progress.";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            errorMessage = "Error loading workout progress: " + ex.Message;
+            errorMessage = "Could not load workout progress right now. Please try again.";
         }
         finally
         {

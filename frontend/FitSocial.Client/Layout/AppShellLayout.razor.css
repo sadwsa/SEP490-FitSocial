@@ -196,6 +196,26 @@
     }
 }
 
+/* ==================================================================
+   MOBILE (< 768px): chừa chỗ cho thanh điều hướng dán đáy màn hình
+   ================================================================== */
+@media (max-width: 767px) {
+    .app-shell-center {
+        padding-bottom: 5.5rem;
+    }
+
+    /* Drawer chỉ giữ Top 5 Coaches + Latest Workout Packages,
+       nhóm link điều hướng đã có ở thanh dưới màn hình. */
+    .app-shell-drawer-nav {
+        display: none;
+    }
+}
+
+/* Khi mở drawer thì ẩn thanh dưới để không chồng lên menu */
+.drawer-open ::deep .app-shell-bottom-nav {
+    display: none;
+}
+
 /* Màn rất hẹp (điện thoại) */
 @media (max-width: 480px) {
     .app-shell-body {

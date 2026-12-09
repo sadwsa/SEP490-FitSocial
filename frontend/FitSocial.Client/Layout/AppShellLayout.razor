@@ -44,12 +44,15 @@
                 </div>
 
                 <div class="app-shell-side-inner">
-                    <AppSidebar />
+                    @* Mobile (<768px): bottom nav đã thay thế nhóm link này *@
+                    <div class="app-shell-drawer-nav">
+                        <AppSidebar />
 
-                    @if (Shell.LeftSidebarExtra != null)
-                    {
-                        @Shell.LeftSidebarExtra
-                    }
+                        @if (Shell.LeftSidebarExtra != null)
+                        {
+                            @Shell.LeftSidebarExtra
+                        }
+                    </div>
 
                     @* Trên mobile: widget cột phải nằm chung trong drawer *@
                     <div class="app-shell-drawer-only">
@@ -85,6 +88,9 @@
             </aside>
         </div>
     </CascadingValue>
+
+    @* Mobile: sidebar trái thành thanh điều hướng ngang dán đáy màn hình *@
+    <AppBottomNav />
 
     @* Lớp nền mờ khi mở drawer *@
     <div class="app-shell-backdrop" @onclick="CloseDrawer"></div>

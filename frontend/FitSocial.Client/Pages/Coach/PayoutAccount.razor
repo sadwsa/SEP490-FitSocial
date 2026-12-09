@@ -85,6 +85,7 @@
 
                                 @if (isBankDropdownOpen && filteredBanks.Any())
                                 {
+                                    <div class="fixed inset-0 z-40" @onclick="() => isBankDropdownOpen = false"></div>
                                     <div class="absolute z-50 w-full mt-1 bg-white border border-gray-200 rounded-xl shadow-xl max-h-60 overflow-y-auto">
                                         @foreach (var bank in filteredBanks)
                                         {
@@ -126,9 +127,17 @@
                                 <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
                                     Account Number <span class="text-red-500">*</span>
                                 </label>
-                                <InputText @bind-Value="accountForm.AccountNumber"
-                                           class="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FF5500] transition"
-                                           placeholder="Enter bank account number" />
+                                <div class="relative">
+                                    <InputText type="@(showAccountNumber ? "text" : "password")"
+                                               @bind-Value="accountForm.AccountNumber"
+                                               class="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 pr-16 text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FF5500] transition"
+                                               placeholder="Enter bank account number" />
+                                    <button type="button"
+                                            @onclick="() => showAccountNumber = !showAccountNumber"
+                                            class="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-gray-500 hover:text-gray-800 cursor-pointer">
+                                        @(showAccountNumber ? "Hide" : "Show")
+                                    </button>
+                                </div>
                                 <p class="text-[11px] text-gray-400 mt-1">Enter 6–20 digits without spaces or special characters.</p>
                                 <ValidationMessage For="@(() => accountForm.AccountNumber)" class="text-red-500 text-xs mt-1" />
                             </div>
@@ -218,6 +227,7 @@
     private bool isDeleting = false;
     private bool confirmingDelete = false;
     private bool hasExistingAccount = false;
+    private bool showAccountNumber = true;
 
     private string errorMessage = "";
     private string successMessage = "";
@@ -296,9 +306,11 @@
 
             if (response.Data != null && response.Data.Any())
             {
-                var existing = response.Data.First();
+                var existing = response.Data.FirstOrDefault(a => a.IsDefault == true)
+                            ?? response.Data.First();
                 existingBankId = existing.BankId;
                 hasExistingAccount = true;
+                showAccountNumber = false;
 
                 accountForm = new CreateCoachBankAccountDto
                 {
@@ -323,12 +335,14 @@
             {
                 hasExistingAccount = false;
                 existingBankId = null;
+                showAccountNumber = true;
                 accountForm = new CreateCoachBankAccountDto { IsDefault = true };
+                bankSearchTerm = "";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            errorMessage = $"Error loading bank account: {ex.Message}";
+            errorMessage = "Could not load payout bank account right now. Please try again.";
         }
         finally
         {
@@ -338,6 +352,8 @@
 
     private async Task HandleSaveAccount()
     {
+        if (isSubmitting || isDeleting) return;
+
         isSubmitting = true;
         errorMessage = "";
         successMessage = "";
@@ -370,9 +386,15 @@
                 successMessage = hasExistingAccount ? "Bank account updated successfully!" : "Bank account added successfully!";
                 hasExistingAccount = true;
                 confirmingDelete = false;
+                showAccountNumber = false;
                 if (response.Data != null)
                 {
                     existingBankId = response.Data.BankId;
+                    accountForm.BankName = response.Data.BankName ?? accountForm.BankName;
+                    accountForm.BankCode = response.Data.BankCode ?? accountForm.BankCode;
+                    accountForm.AccountName = response.Data.AccountName ?? accountForm.AccountName;
+                    accountForm.AccountNumber = response.Data.AccountNumber ?? accountForm.AccountNumber;
+                    accountForm.Branch = response.Data.Branch;
                 }
             }
             else
@@ -380,9 +402,9 @@
                 errorMessage = response.Message ?? "Failed to save bank account details.";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            errorMessage = $"Error saving bank account: {ex.Message}";
+            errorMessage = "An unexpected error occurred while saving your bank account. Please try again.";
         }
         finally
         {
@@ -392,7 +414,7 @@
 
     private async Task HandleDeleteAccount()
     {
-        if (!existingBankId.HasValue) return;
+        if (!existingBankId.HasValue || isDeleting || isSubmitting) return;
 
         isDeleting = true;
         errorMessage = "";
@@ -403,21 +425,18 @@
             var response = await CoachService.DeleteBankAccountAsync(existingBankId.Value);
             if (response.Success)
             {
-                successMessage = "Bank account deleted successfully.";
-                hasExistingAccount = false;
                 confirmingDelete = false;
-                existingBankId = null;
-                accountForm = new CreateCoachBankAccountDto { IsDefault = true };
-                bankSearchTerm = "";
+                await LoadBankAccountAsync();
+                successMessage = "Bank account deleted successfully.";
             }
             else
             {
                 errorMessage = response.Message ?? "Failed to delete bank account.";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            errorMessage = $"Error deleting bank account: {ex.Message}";
+            errorMessage = "An unexpected error occurred while deleting your bank account. Please try again.";
         }
         finally
         {

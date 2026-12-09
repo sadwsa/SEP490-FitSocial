@@ -86,25 +86,19 @@ public class CoachService : ICoachService
 
         var (items, totalCount) = await _coachProfiles.GetAllCoachesWithDetailsAsync(searchKeyword, minExperience, sortBy, pageNumber, pageSize, cancellationToken);
 
-        var dtos = items.Select(c =>
+        var dtos = items.Select(c => new CoachListDto
         {
-            var validReviews = c.Reviews?.Where(r => r.Rating != null).ToList() ?? new List<Domain.Entities.Review>();
-            var avgRating = validReviews.Any() ? validReviews.Average(r => (double)r.Rating!.Value) : 0.0;
-
-            return new CoachListDto
-            {
-                CoachId = c.CoachId,
-                FullName = c.Coach?.FullName ?? "Unknown Coach",
-                AvatarUrl = c.Coach?.AvatarUrl,
-                ExperienceYears = c.ExperienceYears,
-                Bio = c.Bio,
-                CertificateUrl = c.CertificateUrl,
-                Status = c.Status,
-                ApprovalStatus = c.ApprovalStatus,
-                Rating = Math.Round(avgRating, 1),
-                TotalReviews = validReviews.Count,
-                Locations = (c.Locations ?? new List<Domain.Entities.Location>()).Select(l => l.LocationName).ToList()
-            };
+            CoachId = c.CoachId,
+            FullName = string.IsNullOrWhiteSpace(c.FullName) ? "Unknown Coach" : c.FullName,
+            AvatarUrl = c.AvatarUrl,
+            ExperienceYears = c.ExperienceYears,
+            Bio = c.Bio,
+            CertificateUrl = c.CertificateUrl,
+            Status = c.Status,
+            ApprovalStatus = c.ApprovalStatus,
+            Rating = Math.Round(c.AverageRating, 1),
+            TotalReviews = c.TotalReviews,
+            Locations = c.Locations ?? new List<string>()
         }).ToList();
 
         return PagedResultDto<CoachListDto>.Create(dtos, totalCount, pageNumber, pageSize);

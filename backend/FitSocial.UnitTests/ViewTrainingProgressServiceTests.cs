@@ -664,5 +664,185 @@ public class ViewTrainingProgressServiceTests
             _service.GetTraineeWorkoutPlanAsync(traineeId, orderDetailsId, cts.Token));
     }
 
+    [Fact]
+    public async Task UTCID23_GetTraineeWorkoutPlanAsync_CancelledPlan_HidesWeeksReturnsZeroAdherenceAndSkipsBackfill()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var businessToday = TrainingPlanService.GetBusinessToday();
+        var (plan, orderDetail) = CreateFullPlanHierarchy(
+            traineeId,
+            planStartDate: businessToday.AddDays(-7),
+            planEndDate: businessToday.AddDays(21),
+            planStatus: "CANCELLED");
+
+        plan.TrainingPlanExercises.Add(new TrainingPlanExercise
+        {
+            TrainingPlanExerciseId = Guid.NewGuid(),
+            TrainingPlanId = plan.TrainingPlanId,
+            WeekNumber = 1,
+            DayNumber = 1,
+            WorkoutCompletionLogs = new List<WorkoutCompletionLog>()
+        });
+
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(orderDetail.OrderDetailsId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(plan);
+
+        // Act
+        var result = await _service.GetTraineeWorkoutPlanAsync(traineeId, orderDetail.OrderDetailsId);
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.Empty(result.Weeks);
+        Assert.Equal(0, result.AdherenceRate);
+        _mockPlanRepo.Verify(r => r.AddWorkoutLogAsync(It.IsAny<WorkoutCompletionLog>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UTCID24_GetTraineeWorkoutPlanAsync_DraftAndPendingCoach_ReturnZeroAdherenceRate()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var (draftPlan, draftOd) = CreateFullPlanHierarchy(traineeId, planStatus: "DRAFT");
+        var missingPlanOdId = Guid.NewGuid();
+        var pendingOrderDetail = new OrderDetail
+        {
+            OrderDetailsId = missingPlanOdId,
+            PackageTitle = "30-Day Workout",
+            PackageType = "WORKOUT",
+            CoachName = "Coach An",
+            Order = new Order { OrderId = Guid.NewGuid(), BuyerId = traineeId, OrderStatus = "PAID" }
+        };
+
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(draftOd.OrderDetailsId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(draftPlan);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(missingPlanOdId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((TrainingPlan?)null);
+        _mockPlanRepo.Setup(r => r.GetOrderDetailWithOrderAndPackageAsync(missingPlanOdId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(pendingOrderDetail);
+
+        // Act
+        var draftResult = await _service.GetTraineeWorkoutPlanAsync(traineeId, draftOd.OrderDetailsId);
+        var pendingResult = await _service.GetTraineeWorkoutPlanAsync(traineeId, missingPlanOdId);
+
+        // Assert
+        Assert.Equal(0, draftResult.AdherenceRate);
+        Assert.Equal(0, pendingResult.AdherenceRate);
+    }
+
+    [Fact]
+    public async Task UTCID25_GetTraineeWorkoutPlanAsync_MealOnlyPackage_ThrowsValidationException()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var missingPlanOdId = Guid.NewGuid();
+        var mealOnlyOd = new OrderDetail
+        {
+            OrderDetailsId = missingPlanOdId,
+            PackageType = "MEAL",
+            Order = new Order { OrderId = Guid.NewGuid(), BuyerId = traineeId, OrderStatus = "PAID" }
+        };
+        var (existingPlan, existingOd) = CreateFullPlanHierarchy(traineeId);
+        existingOd.PackageType = "MEAL";
+
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(missingPlanOdId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((TrainingPlan?)null);
+        _mockPlanRepo.Setup(r => r.GetOrderDetailWithOrderAndPackageAsync(missingPlanOdId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(mealOnlyOd);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(existingOd.OrderDetailsId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existingPlan);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ValidationException>(() => _service.GetTraineeWorkoutPlanAsync(traineeId, missingPlanOdId));
+        await Assert.ThrowsAsync<ValidationException>(() => _service.GetTraineeWorkoutPlanAsync(traineeId, existingOd.OrderDetailsId));
+    }
+
+    [Fact]
+    public async Task UTCID26_GetTraineeWorkoutPlanAsync_PastRejectedUncompleteExercise_CountsAsMissedAndLowersAdherence()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var businessToday = TrainingPlanService.GetBusinessToday();
+        var pastMonday = businessToday.AddDays(-7);
+        var (plan, orderDetail) = CreateFullPlanHierarchy(
+            traineeId,
+            planStartDate: pastMonday,
+            planEndDate: businessToday.AddDays(21));
+
+        plan.TrainingPlanExercises.Add(new TrainingPlanExercise
+        {
+            TrainingPlanExerciseId = Guid.NewGuid(),
+            TrainingPlanId = plan.TrainingPlanId,
+            WeekNumber = 1,
+            DayNumber = 1,
+            WorkoutCompletionLogs = new List<WorkoutCompletionLog> { new() { TraineeId = traineeId, Status = "COMPLETED" } }
+        });
+        plan.TrainingPlanExercises.Add(new TrainingPlanExercise
+        {
+            TrainingPlanExerciseId = Guid.NewGuid(),
+            TrainingPlanId = plan.TrainingPlanId,
+            WeekNumber = 1,
+            DayNumber = 2,
+            WorkoutCompletionLogs = new List<WorkoutCompletionLog> { new() { TraineeId = traineeId, Status = "UNCOMPLETE" } }
+        });
+
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(orderDetail.OrderDetailsId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(plan);
+
+        // Act
+        var result = await _service.GetTraineeWorkoutPlanAsync(traineeId, orderDetail.OrderDetailsId);
+
+        // Assert
+        Assert.Equal(1, result.CompletedExercisesCount);
+        Assert.Equal(1, result.MissedExercisesCount);
+        Assert.Equal(50.0, result.AdherenceRate);
+    }
+
+    [Fact]
+    public async Task UTCID27_GetTraineeWorkoutPlanAsync_BackfillSaveFailureDoesNotLeakPhantomLogAndCompletedAtNullWhenUncompleted()
+    {
+        // Arrange
+        var traineeId = Guid.NewGuid();
+        var businessToday = TrainingPlanService.GetBusinessToday();
+        var pastStart = businessToday.AddDays(-7);
+        var (plan, orderDetail) = CreateFullPlanHierarchy(
+            traineeId,
+            planStartDate: pastStart,
+            planEndDate: businessToday.AddDays(21));
+
+        plan.TrainingPlanExercises.Add(new TrainingPlanExercise
+        {
+            TrainingPlanExerciseId = Guid.NewGuid(),
+            TrainingPlanId = plan.TrainingPlanId,
+            WeekNumber = 1,
+            DayNumber = 1,
+            WorkoutCompletionLogs = new List<WorkoutCompletionLog>()
+        });
+        plan.TrainingPlanExercises.Add(new TrainingPlanExercise
+        {
+            TrainingPlanExerciseId = Guid.NewGuid(),
+            TrainingPlanId = plan.TrainingPlanId,
+            WeekNumber = 1,
+            DayNumber = 2,
+            WorkoutCompletionLogs = new List<WorkoutCompletionLog>
+            {
+                new() { TraineeId = traineeId, Status = "INCOMPLETE", CreatedAt = DateTime.UtcNow.AddDays(-1) }
+            }
+        });
+
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(orderDetail.OrderDetailsId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(plan);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Microsoft.EntityFrameworkCore.DbUpdateException("Simulated concurrency conflict"));
+
+        // Act
+        var result = await _service.GetTraineeWorkoutPlanAsync(traineeId, orderDetail.OrderDetailsId);
+
+        // Assert: Only the pre-existing DB log counts as missed; the failed backfill add is NOT leaked into result
+        Assert.Equal(1, result.MissedExercisesCount);
+        var allExercises = result.Weeks.SelectMany(w => w.Days).SelectMany(d => d.Exercises).ToList();
+        Assert.All(allExercises, ex => Assert.Null(ex.CompletedAt));
+    }
+
     #endregion
 }

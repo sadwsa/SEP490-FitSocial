@@ -373,6 +373,36 @@ public class DailyMealPlanServiceTests
     }
 
     [Fact]
+    public async Task GetTraineeMealPlanAsync_WorkoutOnlyPackage_ThrowsValidationException()
+    {
+        var traineeId = Guid.NewGuid();
+        var pendingOdId = Guid.NewGuid();
+
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(pendingOdId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MealPlan?)null);
+        _mockPlanRepo.Setup(r => r.GetOrderDetailWithOrderAndPackageAsync(pendingOdId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrderDetail
+            {
+                OrderDetailsId = pendingOdId,
+                PackageType = "WORKOUT",
+                Order = new Order { BuyerId = traineeId, OrderStatus = PaymentConstants.OrderStatusPaid }
+            });
+
+        var pendingEx = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.GetTraineeMealPlanAsync(traineeId, pendingOdId));
+        Assert.Contains("WORKOUT only", pendingEx.Message);
+
+        var (plan, _) = CreateMealHierarchy(traineeId);
+        plan.OrderDetails!.PackageType = "WORKOUT";
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(plan);
+
+        var planEx = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.GetTraineeMealPlanAsync(traineeId, plan.OrderDetailsId.Value));
+        Assert.Contains("WORKOUT only", planEx.Message);
+    }
+
+    [Fact]
     public async Task GetTraineeMealPlanAsync_EmptyTraineeId_ThrowsForbiddenException()
     {
         // UTCID10 - Abnormal: Guid.Empty traineeId -> ForbiddenException
@@ -607,10 +637,11 @@ public class DailyMealPlanServiceTests
         _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync((MealCompletionLog?)null);
         _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
 
+        var maxHttpsUrl = "https://cdn.fitsocial.test/" + new string('u', 500 - "https://cdn.fitsocial.test/".Length);
         var result = await _service.RequestMealCompletionAsync(traineeId, new RequestMealCompletionDto
         {
             MealPlanItemId = item.MealPlanItemId,
-            MediaUrl = new string('U', 500),
+            MediaUrl = maxHttpsUrl,
             Notes = new string('N', 300)
         });
 
@@ -1057,6 +1088,527 @@ public class DailyMealPlanServiceTests
             }));
 
         Assert.Equal("Completed meals cannot be marked incomplete.", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("http://cdn.fitsocial.test/meal.jpg")]
+    [InlineData("not-a-valid-url")]
+    public async Task RequestMealCompletionAsync_UnsafeOrNonHttpsMediaUrl_ThrowsValidationException(string invalidUrl)
+    {
+        // UTCID18 - Abnormal: Rejects non-HTTPS or unsafe MediaUrl schemes
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.RequestMealCompletionAsync(Guid.NewGuid(), new RequestMealCompletionDto
+            {
+                MealPlanItemId = Guid.NewGuid(),
+                MediaUrl = invalidUrl
+            }));
+
+        Assert.Equal("MediaUrl must be a valid HTTPS URL.", ex.Message);
+    }
+
+    [Fact]
+    public async Task RequestMealCompletionAsync_RefundPendingOrder_ThrowsForbiddenException()
+    {
+        // UTCID19 - Abnormal: REFUND_PENDING blocks write submission
+        var traineeId = Guid.NewGuid();
+        var (_, item) = CreateMealHierarchy(traineeId, orderStatus: PaymentConstants.OrderStatusRefundPending);
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.RequestMealCompletionAsync(traineeId, new RequestMealCompletionDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                MediaUrl = "https://cdn.fitsocial.test/meal.jpg"
+            }));
+    }
+
+    [Fact]
+    public async Task RequestMealCompletionAsync_CancelledPlan_ThrowsBusinessException()
+    {
+        // UTCID20 - Abnormal: CANCELLED plan is rejected by accessible plan status whitelist
+        var traineeId = Guid.NewGuid();
+        var (_, item) = CreateMealHierarchy(traineeId, planStatus: "CANCELLED");
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.RequestMealCompletionAsync(traineeId, new RequestMealCompletionDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                MediaUrl = "https://cdn.fitsocial.test/meal.jpg"
+            }));
+    }
+
+    [Fact]
+    public async Task RequestMealCompletionAsync_ResubmitWithNullNotes_ReturnsPreservedExistingNotesInDto()
+    {
+        // UTCID21 - Normal: Preserved existing Notes are returned in DTO when resubmit omits Notes
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId);
+        var existingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            TraineeId = traineeId,
+            MealPlanItemId = item.MealPlanItemId,
+            Status = "UNCOMPLETE",
+            Notes = "Original trainee note"
+        };
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(existingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        var result = await _service.RequestMealCompletionAsync(traineeId, new RequestMealCompletionDto
+        {
+            MealPlanItemId = item.MealPlanItemId,
+            MediaUrl = "https://cdn.fitsocial.test/retake.jpg",
+            Notes = null
+        });
+
+        Assert.Equal("Original trainee note", result.Notes);
+    }
+
+    [Fact]
+    public async Task RequestMealCompletionAsync_ResubmitWithEmptyNotes_ClearsExistingNotes()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId);
+        var existingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            TraineeId = traineeId,
+            MealPlanItemId = item.MealPlanItemId,
+            Status = "UNCOMPLETE",
+            Notes = "Old meal note"
+        };
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(existingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        var result = await _service.RequestMealCompletionAsync(traineeId, new RequestMealCompletionDto
+        {
+            MealPlanItemId = item.MealPlanItemId,
+            MediaUrl = "https://cdn.fitsocial.test/retake.jpg",
+            Notes = ""
+        });
+
+        Assert.Null(existingLog.Notes);
+        Assert.Null(result.Notes);
+    }
+
+    [Fact]
+    public async Task RequestMealCompletionAsync_NotificationFailureAfterSave_DoesNotFailSubmission()
+    {
+        // UTCID22 - Abnormal: Notification persistence error does not fail committed proof submission
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId);
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync((MealCompletionLog?)null);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+        _mockNotificationRepo.Setup(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Notification write failed"));
+
+        var result = await _service.RequestMealCompletionAsync(traineeId, new RequestMealCompletionDto
+        {
+            MealPlanItemId = item.MealPlanItemId,
+            MediaUrl = "https://cdn.fitsocial.test/meal.jpg"
+        });
+
+        Assert.Equal("PENDING_REVIEW", result.Status);
+    }
+
+    [Fact]
+    public async Task SaveMealMissedReasonAsync_RefundPendingOrderOrCancelledPlan_ThrowsException()
+    {
+        // UTCID12 - Abnormal: Blocks saving missed reason on REFUND_PENDING order or CANCELLED plan
+        var traineeId = Guid.NewGuid();
+        var (_, refundPendingItem) = CreateMealHierarchy(traineeId, orderStatus: PaymentConstants.OrderStatusRefundPending);
+        var (_, cancelledPlanItem) = CreateMealHierarchy(traineeId, planStatus: "CANCELLED");
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(refundPendingItem.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(refundPendingItem);
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(cancelledPlanItem.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(cancelledPlanItem);
+
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.SaveMealMissedReasonAsync(traineeId, new SaveMealMissedReasonDto { MealPlanItemId = refundPendingItem.MealPlanItemId, Notes = "Busy" }));
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.SaveMealMissedReasonAsync(traineeId, new SaveMealMissedReasonDto { MealPlanItemId = cancelledPlanItem.MealPlanItemId, Notes = "Busy" }));
+    }
+
+    [Fact]
+    public async Task GetTraineeMealPlanAsync_CancelledPlan_HidesWeeksAndSkipsBackfill()
+    {
+        // UTCID15 - Abnormal: Cancelled plan hides schedule weeks and skips incomplete backfill
+        var traineeId = Guid.NewGuid();
+        var pastStart = MealPlanService.GetBusinessToday().AddDays(-14);
+        var (plan, _) = CreateMealHierarchy(traineeId, planStartDate: pastStart, planEndDate: pastStart.AddDays(28), planStatus: "CANCELLED");
+
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        var result = await _service.GetTraineeMealPlanAsync(traineeId, plan.OrderDetailsId.Value);
+
+        Assert.NotNull(result);
+        Assert.Empty(result!.Weeks);
+        Assert.Equal(0, result.TotalMealsCount);
+        _mockPlanRepo.Verify(r => r.AddMealLogAsync(It.IsAny<MealCompletionLog>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    #endregion
+
+    #region Coach: ReviewMealCompletionAsync Tests
+
+    [Fact]
+    public async Task ReviewMealCompletion_ApproveSinglePartialMeal_SetsCompletedUsesReviewedAtAndSendsMealApproved()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item1) = CreateMealHierarchy(traineeId, coachId, planStatus: "ACTIVE");
+        var item2 = new MealPlanItem
+        {
+            MealPlanItemId = Guid.NewGuid(),
+            MealPlanId = plan.MealPlanId,
+            MealPlan = plan,
+            WeekNumber = 1,
+            DayNumber = 2,
+            MealType = "Lunch",
+            MealCompletionLogs = new List<MealCompletionLog>()
+        };
+        plan.MealPlanItems.Add(item2);
+
+        var pendingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            MealPlanItemId = item1.MealPlanItemId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW",
+            MediaUrl = "https://cdn.fitsocial.test/meal1.jpg",
+            CreatedAt = DateTime.UtcNow.AddDays(-1)
+        };
+        item1.MealCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item1.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item1);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item1.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        var result = await _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+        {
+            MealPlanItemId = item1.MealPlanItemId,
+            TraineeId = traineeId,
+            Decision = "COMPLETED",
+            Feedback = "Great macros!"
+        });
+
+        Assert.True(result.IsCompleted);
+        Assert.Equal("COMPLETED", result.Status);
+        Assert.NotNull(result.ReviewedAt);
+        Assert.Equal(result.ReviewedAt, result.CompletedAt);
+        Assert.NotEqual(pendingLog.CreatedAt, result.CompletedAt);
+        Assert.Equal(2, result.TotalMealsCount);
+        Assert.Equal(1, result.CompletedMealsCount);
+        Assert.Equal("ACTIVE", plan.Status);
+
+        _mockUow.Verify(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockUow.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.UserId == traineeId && notif.Type == "MEAL_APPROVED"), It.IsAny<CancellationToken>()), Times.Once);
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.Type == "MEAL_PLAN_COMPLETED"), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ReviewMealCompletion_ApproveFinalMeal100Percent_AutoCompletesMealPlanAndSendsBothNotifications()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId, planStatus: "ACTIVE");
+        var pendingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW",
+            CreatedAt = DateTime.UtcNow
+        };
+        item.MealCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        var result = await _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+        {
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Decision = "COMPLETED"
+        });
+
+        Assert.True(result.IsCompleted);
+        Assert.Equal("COMPLETED", plan.Status);
+        Assert.Equal(1, result.CompletedMealsCount);
+        Assert.Equal(1, result.TotalMealsCount);
+
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.UserId == traineeId && notif.Type == "MEAL_APPROVED"), It.IsAny<CancellationToken>()), Times.Once);
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.UserId == traineeId && notif.Type == "MEAL_PLAN_COMPLETED"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ReviewMealCompletion_RejectFromCompletedPlan_RevertsPlanToActiveAndSendsRejectedNotif()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId, planStatus: "COMPLETED");
+        var pendingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW",
+            CreatedAt = DateTime.UtcNow
+        };
+        item.MealCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        var result = await _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+        {
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Decision = "UNCOMPLETE",
+            Feedback = "Photo is blurry, please retake."
+        });
+
+        Assert.False(result.IsCompleted);
+        Assert.Null(result.CompletedAt);
+        Assert.Equal("UNCOMPLETE", result.Status);
+        Assert.Equal("ACTIVE", plan.Status);
+
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.UserId == traineeId && notif.Type == "MEAL_REJECTED"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ReviewMealCompletion_RejectWith500CharFeedback_TruncatesNotificationDescription()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId);
+        var pendingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW"
+        };
+        item.MealCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        Notification? capturedNotif = null;
+        _mockNotificationRepo.Setup(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .Callback<Notification, CancellationToken>((n, _) => capturedNotif = n)
+            .Returns(Task.CompletedTask);
+
+        var maxFeedback = new string('M', 500);
+        var result = await _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+        {
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Decision = "UNCOMPLETE",
+            Feedback = maxFeedback
+        });
+
+        Assert.Equal("UNCOMPLETE", result.Status);
+        Assert.Equal(maxFeedback, result.CoachFeedback);
+        Assert.NotNull(capturedNotif);
+        Assert.True(capturedNotif!.Description!.Length <= 500);
+    }
+
+    [Fact]
+    public async Task ReviewMealCompletion_RefundPendingOrderOrDraftPlan_ThrowsException()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (_, refundPendingItem) = CreateMealHierarchy(traineeId, coachId, orderStatus: PaymentConstants.OrderStatusRefundPending);
+        var (_, draftPlanItem) = CreateMealHierarchy(traineeId, coachId, planStatus: "DRAFT");
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(refundPendingItem.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(refundPendingItem);
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(draftPlanItem.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(draftPlanItem);
+
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = refundPendingItem.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = draftPlanItem.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+    }
+
+    [Fact]
+    public async Task ReviewMealCompletion_NotificationFailureAfterCommit_StillSucceeds()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId);
+        var pendingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW"
+        };
+        item.MealCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+        _mockNotificationRepo.Setup(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Notification write failed"));
+
+        var result = await _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+        {
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Decision = "COMPLETED"
+        });
+
+        Assert.True(result.IsCompleted);
+        Assert.Equal("COMPLETED", result.Status);
+    }
+
+    [Fact]
+    public async Task ReviewMealCompletion_MidTransactionFailure_RollsBackTransaction()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId);
+        var pendingLog = new MealCompletionLog
+        {
+            MealCompletionLogId = Guid.NewGuid(),
+            MealPlanItemId = item.MealPlanItemId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW"
+        };
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetMealPlanByOrderDetailsAsync(plan.OrderDetailsId!.Value, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("DB refresh error"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+
+        _mockUow.Verify(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockUow.Verify(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockUow.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ReviewMealCompletion_ValidationAuthorizationAndLogStateGuards_ThrowExpectedExceptions()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, item) = CreateMealHierarchy(traineeId, coachId);
+
+        // Missing decision
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId
+            }));
+
+        // Reject without feedback
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "UNCOMPLETE",
+                Feedback = "   "
+            }));
+
+        // Feedback > 500 chars
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED",
+                Feedback = new string('X', 501)
+            }));
+
+        _mockPlanRepo.Setup(r => r.GetMealItemByIdAsync(item.MealPlanItemId, It.IsAny<CancellationToken>())).ReturnsAsync(item);
+
+        // Unauthorized coach
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewMealCompletionAsync(Guid.NewGuid(), new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+
+        // Wrong traineeId
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = Guid.NewGuid(),
+                Decision = "COMPLETED"
+            }));
+
+        // No log submitted yet
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MealCompletionLog?)null);
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+
+        // Already reviewed
+        _mockPlanRepo.Setup(r => r.GetMealLogAsync(item.MealPlanItemId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MealCompletionLog
+            {
+                MealCompletionLogId = Guid.NewGuid(),
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId,
+                Status = "COMPLETED"
+            });
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.ReviewMealCompletionAsync(coachId, new CoachReviewMealDto
+            {
+                MealPlanItemId = item.MealPlanItemId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
     }
 
     #endregion

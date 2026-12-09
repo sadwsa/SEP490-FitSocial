@@ -170,7 +170,8 @@ public class TrainingPackageService : ITrainingPackageService
                 {
                     var file = files[i];
                     using var ms = new MemoryStream();
-                    await file.OpenReadStream(10 * 1024 * 1024).CopyToAsync(ms);
+                    await using var stream = file.OpenReadStream(10 * 1024 * 1024);
+                    await stream.CopyToAsync(ms);
                     bufferedFiles.Add((ms.ToArray(), file.ContentType, file.Name));
                 }
             }

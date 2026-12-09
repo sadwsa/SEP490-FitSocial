@@ -670,7 +670,25 @@ public class ViewAppealListServiceTests
         var result = await _service.GetReportsAsync(new GetReportsQueryDto { AppealStatus = "ALL" }, staff.UserId);
 
         Assert.False(result.Success);
-        Assert.Equal("Error retrieving reports: Database connection lost", result.Message);
+        Assert.Equal("An unexpected error occurred while retrieving reports.", result.Message);
+    }
+
+    [Fact]
+    public async Task ReportService_GetReportsAsync_WhenFromDateAfterToDate_ShouldReturnFailResult()
+    {
+        var staff = CreateViewer(RoleConstants.Staff);
+        _mockUserRepo.Setup(u => u.GetByIdAsync(staff.UserId, It.IsAny<CancellationToken>())).ReturnsAsync(staff);
+
+        var result = await _service.GetReportsAsync(new GetReportsQueryDto
+        {
+            AppealStatus = "ALL",
+            FromDate = new DateTime(2026, 6, 10, 0, 0, 0, DateTimeKind.Utc),
+            ToDate = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc)
+        }, staff.UserId);
+
+        Assert.False(result.Success);
+        Assert.Equal("FromDate cannot be later than ToDate.", result.Message);
+        _mockReportRepo.VerifyNoOtherCalls();
     }
 
     #endregion
@@ -943,6 +961,43 @@ public class ViewAppealListServiceTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             repo.GetPagedReportsAsync(null, null, null, null, null, null, 1, 10, null, "ALL", cts.Token));
+    }
+
+    [Fact]
+    public async Task Repository_GetPagedReportsAsync_WithAppealStatusAll_ShouldSortByAppealedAtDescOverOldReportCreatedAt()
+    {
+        using var context = CreateInMemoryDbContext();
+        var reporter = CreateUser(Guid.NewGuid(), "Reporter");
+        context.Users.Add(reporter);
+
+        var oldReportRecentAppealId = Guid.NewGuid();
+        var newerReportOlderAppealId = Guid.NewGuid();
+
+        context.Reports.AddRange(
+            new Report
+            {
+                ReportId = oldReportRecentAppealId,
+                ReporterId = reporter.UserId,
+                AppealStatus = "PENDING",
+                CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                AppealedAt = new DateTime(2026, 6, 10, 12, 0, 0, DateTimeKind.Utc)
+            },
+            new Report
+            {
+                ReportId = newerReportOlderAppealId,
+                ReporterId = reporter.UserId,
+                AppealStatus = "PENDING",
+                CreatedAt = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
+                AppealedAt = new DateTime(2026, 5, 2, 12, 0, 0, DateTimeKind.Utc)
+            });
+        await context.SaveChangesAsync();
+
+        var repo = new ReportRepository(context);
+        var (items, totalCount) = await repo.GetPagedReportsAsync(null, null, null, null, null, null, 1, 10, null, "ALL");
+
+        Assert.Equal(2, totalCount);
+        Assert.Equal(oldReportRecentAppealId, items[0].ReportId);
+        Assert.Equal(newerReportOlderAppealId, items[1].ReportId);
     }
 
     #endregion

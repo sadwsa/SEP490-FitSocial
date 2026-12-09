@@ -180,12 +180,12 @@ public class ReportService : IReportService
                 Message = "Unable to load appeals. Please try again."
             };
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             return new ApiResponse<PagedResult<ReportListItemDto>>
             {
                 Success = false,
-                Message = $"Error loading appeals: {ex.Message}"
+                Message = "Unable to load appeals right now. Please try again."
             };
         }
     }
@@ -201,12 +201,12 @@ public class ReportService : IReportService
                 Message = "Unable to review appeal."
             };
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             return new ApiResponse<ReportListItemDto>
             {
                 Success = false,
-                Message = $"Error reviewing appeal: {ex.Message}"
+                Message = "An unexpected error occurred while reviewing the appeal. Please try again."
             };
         }
     }

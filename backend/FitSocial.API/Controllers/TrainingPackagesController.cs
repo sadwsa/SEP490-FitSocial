@@ -8,7 +8,10 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace FitSocial.API.Controllers
@@ -116,7 +119,7 @@ namespace FitSocial.API.Controllers
             return Ok(ApiResponseDto<bool>.Ok(true, "Package soft deleted successfully"));
         }
         [HttpGet("purchased")]
-        [Authorize] // Bất kỳ user nào đăng nhập đều có thể lấy danh sách họ đã mua
+        [Authorize(Roles = "TRAINEE,COACH")]
         public async Task<IActionResult> GetPurchasedPackages(
             [FromQuery] int pageNumber = 1,
             [FromQuery] int pageSize = 10,
@@ -156,7 +159,7 @@ namespace FitSocial.API.Controllers
         }
         // 2. Trainee gửi đánh giá cho gói tập
         [HttpPost("{id}/reviews")]
-        [Authorize]
+        [Authorize(Roles = "TRAINEE,COACH")]
         public async Task<IActionResult> SubmitPackageReview(Guid id, [FromBody] CreatePackageReviewDto dto, CancellationToken cancellationToken)
         {
             var userIdString = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -170,7 +173,7 @@ namespace FitSocial.API.Controllers
 
         // 2b. Cập nhật đánh giá gói tập (1 lần duy nhất)
         [HttpPut("{id}/reviews/{reviewId}")]
-        [Authorize]
+        [Authorize(Roles = "TRAINEE,COACH")]
         public async Task<IActionResult> UpdatePackageReview(Guid id, Guid reviewId, [FromBody] UpdatePackageReviewDto dto, CancellationToken cancellationToken)
         {
             var userIdString = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -184,9 +187,15 @@ namespace FitSocial.API.Controllers
 
         // 2.1 Trainee upload ảnh đánh giá lên Cloudinary (trước khi gửi review)
         [HttpPost("{id}/upload-images")]
-        [Authorize]
+        [Authorize(Roles = "TRAINEE,COACH")]
         public async Task<IActionResult> UploadReviewImages(Guid id, IFormFileCollection files, CancellationToken cancellationToken = default)
         {
+            var userIdString = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (!Guid.TryParse(userIdString, out var traineeId))
+            {
+                return Unauthorized(ApiResponseDto<List<string>>.Fail("Invalid token or user ID"));
+            }
+
             if (files == null || files.Count == 0)
             {
                 return BadRequest(ApiResponseDto<List<string>>.Fail("No images selected."));
@@ -195,6 +204,26 @@ namespace FitSocial.API.Controllers
             {
                 return BadRequest(ApiResponseDto<List<string>>.Fail("Maximum 5 images allowed per review."));
             }
+
+            var allowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ".jpg", ".jpeg", ".png", ".webp", ".gif"
+            };
+            foreach (var file in files)
+            {
+                var ext = Path.GetExtension(file.FileName);
+                if (file.Length <= 0 ||
+                    file.Length > 10 * 1024 * 1024 ||
+                    string.IsNullOrWhiteSpace(file.ContentType) ||
+                    !file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrWhiteSpace(ext) ||
+                    !allowedExtensions.Contains(ext))
+                {
+                    return BadRequest(ApiResponseDto<List<string>>.Fail($"Invalid image file '{file.FileName}'. Accepted: JPG, PNG, WEBP, GIF up to 10MB."));
+                }
+            }
+
+            await _service.EnsureCanUploadReviewImagesAsync(id, traineeId, cancellationToken);
 
             var uploadedUrls = await _imageService.UploadImagesFromFilesAsync(files, cancellationToken);
             if (uploadedUrls.Count == 0)

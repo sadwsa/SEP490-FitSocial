@@ -13,7 +13,7 @@ namespace FitSocial.API.Controllers;
 
 [ApiController]
 [Route("api/trainee/workout")]
-[Authorize]
+[Authorize(Roles = "TRAINEE,COACH")]
 public class TraineeWorkoutController : ControllerBase
 {
     private readonly ITrainingPlanService _trainingPlanService;

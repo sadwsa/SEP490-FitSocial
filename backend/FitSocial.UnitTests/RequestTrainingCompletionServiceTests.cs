@@ -387,11 +387,12 @@ public class RequestTrainingCompletionServiceTests
         _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(plan);
 
+        var maxHttpsUrl = "https://cdn.fitsocial.test/" + new string('u', 500 - "https://cdn.fitsocial.test/".Length);
         var dto = new RequestWorkoutCompletionDto
         {
             TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
             Notes = new string('N', 300),
-            MediaUrl = new string('U', 500)
+            MediaUrl = maxHttpsUrl
         };
 
         var result = await _service.RequestWorkoutCompletionAsync(traineeId, dto);
@@ -417,7 +418,8 @@ public class RequestTrainingCompletionServiceTests
 
         var result = await _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
         {
-            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
         });
 
         Assert.Equal(0, result.TotalExercisesCount);
@@ -447,7 +449,8 @@ public class RequestTrainingCompletionServiceTests
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
             {
-                TrainingPlanExerciseId = exercise.TrainingPlanExerciseId
+                TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+                MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
             }));
 
         Assert.Contains("You can only complete exercises scheduled for today", ex.Message);
@@ -492,7 +495,11 @@ public class RequestTrainingCompletionServiceTests
             .ReturnsAsync((TrainingPlanExercise?)null);
 
         var ex = await Assert.ThrowsAsync<NotFoundException>(() =>
-            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto { TrainingPlanExerciseId = exerciseId }));
+            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = exerciseId,
+                MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
+            }));
 
         Assert.Equal("Exercise not found.", ex.Message);
     }
@@ -511,9 +518,17 @@ public class RequestTrainingCompletionServiceTests
             .ReturnsAsync(pendingEx);
 
         var exRefunded = await Assert.ThrowsAsync<ForbiddenException>(() =>
-            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto { TrainingPlanExerciseId = refundedEx.TrainingPlanExerciseId }));
+            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = refundedEx.TrainingPlanExerciseId,
+                MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
+            }));
         var exPending = await Assert.ThrowsAsync<ForbiddenException>(() =>
-            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto { TrainingPlanExerciseId = pendingEx.TrainingPlanExerciseId }));
+            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = pendingEx.TrainingPlanExerciseId,
+                MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
+            }));
 
         Assert.Contains("refunded", exRefunded.Message);
         Assert.Contains("PENDING", exPending.Message);
@@ -531,7 +546,11 @@ public class RequestTrainingCompletionServiceTests
             .ThrowsAsync(new OperationCanceledException(cts.Token));
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            _service.RequestWorkoutCompletionAsync(Guid.NewGuid(), new RequestWorkoutCompletionDto { TrainingPlanExerciseId = exId }, cts.Token));
+            _service.RequestWorkoutCompletionAsync(Guid.NewGuid(), new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = exId,
+                MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
+            }, cts.Token));
     }
 
     #endregion
@@ -1374,6 +1393,348 @@ public class RequestTrainingCompletionServiceTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             repo.GetExerciseByIdAsync(Guid.NewGuid(), cts.Token));
+    }
+
+    #endregion
+
+    #region Hardening & Regression Tests
+
+    [Fact]
+    public async Task RequestWorkoutCompletion_EmptyMediaAndNotes_ThrowsValidationException()
+    {
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.RequestWorkoutCompletionAsync(Guid.NewGuid(), new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = Guid.NewGuid(),
+                MediaUrl = "   ",
+                Notes = ""
+            }));
+
+        Assert.Equal("Please attach a proof photo/video or add workout notes before submitting.", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("http://cdn.fitsocial.test/proof.mp4")]
+    [InlineData("invalid-url")]
+    public async Task RequestWorkoutCompletion_UnsafeNonHttpsMediaUrl_ThrowsValidationException(string invalidUrl)
+    {
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.RequestWorkoutCompletionAsync(Guid.NewGuid(), new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = Guid.NewGuid(),
+                MediaUrl = invalidUrl
+            }));
+
+        Assert.Equal("MediaUrl must be a valid HTTPS URL.", ex.Message);
+    }
+
+    [Fact]
+    public async Task RequestWorkoutCompletion_RefundPendingOrderOrCancelledPlan_ThrowsException()
+    {
+        var traineeId = Guid.NewGuid();
+        var (_, refundPendingEx) = CreateExerciseHierarchy(traineeId, orderStatus: PaymentConstants.OrderStatusRefundPending);
+        var (_, cancelledPlanEx) = CreateExerciseHierarchy(traineeId, planStatus: "CANCELLED");
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(refundPendingEx.TrainingPlanExerciseId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(refundPendingEx);
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(cancelledPlanEx.TrainingPlanExerciseId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(cancelledPlanEx);
+
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = refundPendingEx.TrainingPlanExerciseId,
+                MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
+            }));
+
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+            {
+                TrainingPlanExerciseId = cancelledPlanEx.TrainingPlanExerciseId,
+                MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
+            }));
+    }
+
+    [Fact]
+    public async Task RequestWorkoutCompletion_ResubmitWithNullNotes_ReturnsPreservedNotesInDto()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, exercise) = CreateExerciseHierarchy(traineeId, coachId);
+        var existingLog = new WorkoutCompletionLog
+        {
+            WorkoutCompletionLogId = Guid.NewGuid(),
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Status = "UNCOMPLETE",
+            Notes = "Preserved note"
+        };
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(exercise.TrainingPlanExerciseId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(exercise);
+        _mockPlanRepo.Setup(r => r.GetWorkoutLogAsync(exercise.TrainingPlanExerciseId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existingLog);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(plan);
+
+        var result = await _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+        {
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            MediaUrl = "https://cdn.fitsocial.test/retake.mp4",
+            Notes = null
+        });
+
+        Assert.Equal("Preserved note", result.Notes);
+    }
+
+    [Fact]
+    public async Task RequestWorkoutCompletion_ResubmitWithEmptyNotes_ClearsExistingNotes()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, exercise) = CreateExerciseHierarchy(traineeId, coachId);
+        var existingLog = new WorkoutCompletionLog
+        {
+            WorkoutCompletionLogId = Guid.NewGuid(),
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Status = "UNCOMPLETE",
+            Notes = "Old workout note"
+        };
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(exercise.TrainingPlanExerciseId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(exercise);
+        _mockPlanRepo.Setup(r => r.GetWorkoutLogAsync(exercise.TrainingPlanExerciseId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existingLog);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(plan);
+
+        var result = await _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+        {
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            MediaUrl = "https://cdn.fitsocial.test/retake.mp4",
+            Notes = ""
+        });
+
+        Assert.Null(existingLog.Notes);
+        Assert.Null(result.Notes);
+    }
+
+    [Fact]
+    public async Task RequestWorkoutCompletion_NotificationErrorAfterSave_StillSucceeds()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, exercise) = CreateExerciseHierarchy(traineeId, coachId);
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(exercise.TrainingPlanExerciseId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(exercise);
+        _mockPlanRepo.Setup(r => r.GetWorkoutLogAsync(exercise.TrainingPlanExerciseId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((WorkoutCompletionLog?)null);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(plan);
+        _mockNotificationRepo.Setup(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Notification write failed"));
+
+        var result = await _service.RequestWorkoutCompletionAsync(traineeId, new RequestWorkoutCompletionDto
+        {
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            MediaUrl = "https://cdn.fitsocial.test/proof.jpg"
+        });
+
+        Assert.Equal("PENDING_REVIEW", result.Status);
+    }
+
+    [Fact]
+    public async Task ReviewWorkoutCompletion_500CharFeedback_TruncatesNotificationDescriptionWithin500Chars()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, exercise) = CreateExerciseHierarchy(traineeId, coachId);
+        var pendingLog = new WorkoutCompletionLog
+        {
+            WorkoutCompletionLogId = Guid.NewGuid(),
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW"
+        };
+        exercise.WorkoutCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(exercise.TrainingPlanExerciseId, It.IsAny<CancellationToken>())).ReturnsAsync(exercise);
+        _mockPlanRepo.Setup(r => r.GetWorkoutLogAsync(exercise.TrainingPlanExerciseId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        Notification? capturedNotif = null;
+        _mockNotificationRepo.Setup(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .Callback<Notification, CancellationToken>((n, _) => capturedNotif = n)
+            .Returns(Task.CompletedTask);
+
+        var maxFeedback = new string('F', 500);
+        var result = await _service.ReviewWorkoutCompletionAsync(coachId, new CoachReviewWorkoutDto
+        {
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Decision = "UNCOMPLETE",
+            Feedback = maxFeedback
+        });
+
+        Assert.Equal("UNCOMPLETE", result.Status);
+        Assert.Equal(maxFeedback, result.CoachFeedback);
+        Assert.NotNull(capturedNotif);
+        Assert.True(capturedNotif!.Description!.Length <= 500);
+    }
+
+    [Fact]
+    public async Task ReviewWorkoutCompletion_RefundPendingOrderOrCancelledPlan_ThrowsException()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (_, refundPendingEx) = CreateExerciseHierarchy(traineeId, coachId, orderStatus: PaymentConstants.OrderStatusRefundPending);
+        var (_, cancelledPlanEx) = CreateExerciseHierarchy(traineeId, coachId, planStatus: "CANCELLED");
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(refundPendingEx.TrainingPlanExerciseId, It.IsAny<CancellationToken>())).ReturnsAsync(refundPendingEx);
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(cancelledPlanEx.TrainingPlanExerciseId, It.IsAny<CancellationToken>())).ReturnsAsync(cancelledPlanEx);
+
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.ReviewWorkoutCompletionAsync(coachId, new CoachReviewWorkoutDto
+            {
+                TrainingPlanExerciseId = refundPendingEx.TrainingPlanExerciseId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            _service.ReviewWorkoutCompletionAsync(coachId, new CoachReviewWorkoutDto
+            {
+                TrainingPlanExerciseId = cancelledPlanEx.TrainingPlanExerciseId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+    }
+
+    [Fact]
+    public async Task ReviewWorkoutCompletion_NotificationErrorAfterSave_StillSucceeds()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, exercise) = CreateExerciseHierarchy(traineeId, coachId);
+        var pendingLog = new WorkoutCompletionLog
+        {
+            WorkoutCompletionLogId = Guid.NewGuid(),
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW"
+        };
+        exercise.WorkoutCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(exercise.TrainingPlanExerciseId, It.IsAny<CancellationToken>())).ReturnsAsync(exercise);
+        _mockPlanRepo.Setup(r => r.GetWorkoutLogAsync(exercise.TrainingPlanExerciseId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+        _mockNotificationRepo.Setup(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Notification write failed"));
+
+        var result = await _service.ReviewWorkoutCompletionAsync(coachId, new CoachReviewWorkoutDto
+        {
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Decision = "COMPLETED"
+        });
+
+        Assert.True(result.IsCompleted);
+        Assert.Equal("COMPLETED", result.Status);
+    }
+
+    [Fact]
+    public async Task ReviewWorkoutCompletion_DefaultDtoDecision_ThrowsValidationException()
+    {
+        var dto = new CoachReviewWorkoutDto
+        {
+            TrainingPlanExerciseId = Guid.NewGuid(),
+            TraineeId = Guid.NewGuid()
+        };
+
+        Assert.Equal(string.Empty, dto.Decision);
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.ReviewWorkoutCompletionAsync(Guid.NewGuid(), dto));
+        Assert.Equal("Decision must be either 'COMPLETED' or 'UNCOMPLETE'.", ex.Message);
+    }
+
+    [Fact]
+    public async Task ReviewWorkoutCompletion_Reaching100Percent_UsesReviewedAtCommitsTxAndSendsPlanCompletedNotif()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, exercise) = CreateExerciseHierarchy(traineeId, coachId, planStatus: "IN_PROGRESS");
+        var pendingLog = new WorkoutCompletionLog
+        {
+            WorkoutCompletionLogId = Guid.NewGuid(),
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW",
+            CreatedAt = DateTime.UtcNow.AddDays(-2)
+        };
+        exercise.WorkoutCompletionLogs.Add(pendingLog);
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(exercise.TrainingPlanExerciseId, It.IsAny<CancellationToken>())).ReturnsAsync(exercise);
+        _mockPlanRepo.Setup(r => r.GetWorkoutLogAsync(exercise.TrainingPlanExerciseId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(plan);
+
+        var result = await _service.ReviewWorkoutCompletionAsync(coachId, new CoachReviewWorkoutDto
+        {
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Decision = "COMPLETED",
+            Feedback = "Well done!"
+        });
+
+        Assert.True(result.IsCompleted);
+        Assert.NotNull(result.ReviewedAt);
+        Assert.Equal(result.ReviewedAt, result.CompletedAt);
+        Assert.NotEqual(pendingLog.CreatedAt, result.CompletedAt);
+        Assert.Equal("COMPLETED", plan.Status);
+
+        _mockUow.Verify(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockUow.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockUow.Verify(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
+
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.UserId == traineeId && notif.Type == "WORKOUT_APPROVED"), It.IsAny<CancellationToken>()), Times.Once);
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.Is<Notification>(notif =>
+            notif.UserId == traineeId && notif.Type == "TRAINING_PLAN_COMPLETED"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ReviewWorkoutCompletion_MidTransactionFailure_RollsBackTransaction()
+    {
+        var traineeId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var (plan, exercise) = CreateExerciseHierarchy(traineeId, coachId);
+        var pendingLog = new WorkoutCompletionLog
+        {
+            WorkoutCompletionLogId = Guid.NewGuid(),
+            TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+            TraineeId = traineeId,
+            Status = "PENDING_REVIEW"
+        };
+
+        _mockPlanRepo.Setup(r => r.GetExerciseByIdAsync(exercise.TrainingPlanExerciseId, It.IsAny<CancellationToken>())).ReturnsAsync(exercise);
+        _mockPlanRepo.Setup(r => r.GetWorkoutLogAsync(exercise.TrainingPlanExerciseId, traineeId, It.IsAny<CancellationToken>())).ReturnsAsync(pendingLog);
+        _mockPlanRepo.Setup(r => r.GetTraineePlanWithLogsAsync(plan.OrderDetailsId!.Value, traineeId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("DB error during refresh"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.ReviewWorkoutCompletionAsync(coachId, new CoachReviewWorkoutDto
+            {
+                TrainingPlanExerciseId = exercise.TrainingPlanExerciseId,
+                TraineeId = traineeId,
+                Decision = "COMPLETED"
+            }));
+
+        _mockUow.Verify(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockUow.Verify(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _mockUow.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _mockNotificationRepo.Verify(n => n.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     #endregion

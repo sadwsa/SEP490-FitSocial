@@ -79,22 +79,35 @@ public class SubmitRatingForCoachServiceTests
         Guid orderId,
         Guid traineeId,
         Guid packageId,
-        string? orderStatus = PaymentConstants.OrderStatusPaid)
+        string? orderStatus = PaymentConstants.OrderStatusPaid,
+        string? planStatus = "ACTIVE")
     {
+        var orderDetail = new OrderDetail
+        {
+            OrderDetailsId = Guid.NewGuid(),
+            OrderId = orderId,
+            PackageId = packageId
+        };
+
+        if (planStatus != null)
+        {
+            orderDetail.TrainingPlans = new List<TrainingPlan>
+            {
+                new()
+                {
+                    TrainingPlanId = Guid.NewGuid(),
+                    OrderDetailsId = orderDetail.OrderDetailsId,
+                    Status = planStatus
+                }
+            };
+        }
+
         return new Order
         {
             OrderId = orderId,
             BuyerId = traineeId,
             OrderStatus = orderStatus,
-            OrderDetails = new List<OrderDetail>
-            {
-                new()
-                {
-                    OrderDetailsId = Guid.NewGuid(),
-                    OrderId = orderId,
-                    PackageId = packageId
-                }
-            }
+            OrderDetails = new List<OrderDetail> { orderDetail }
         };
     }
 
@@ -393,7 +406,14 @@ public class SubmitRatingForCoachServiceTests
             OrderId = orderId,
             Rating = 5,
             Comment = "Five images boundary",
-            ImageUrls = new List<string> { "img1.jpg", "img2.jpg", "img3.jpg", "img4.jpg", "img5.jpg" }
+            ImageUrls = new List<string>
+            {
+                "https://cdn.example.com/img1.jpg",
+                "https://cdn.example.com/img2.jpg",
+                "https://cdn.example.com/img3.jpg",
+                "https://cdn.example.com/img4.jpg",
+                "https://cdn.example.com/img5.jpg"
+            }
         };
 
         var savedReview = new Review { ReviewId = Guid.NewGuid(), OrderId = orderId, PackageId = packageId, TraineeId = traineeId, Rating = 5 };
@@ -695,6 +715,312 @@ public class SubmitRatingForCoachServiceTests
             _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
         Assert.Equal("Rating must be between 1 and 5.", ex.Message);
         _mockPackageRepo.Verify(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID23 - Missing Rating (Rating = null) throws ValidationException")]
+    public async Task UTCID23_SubmitPackageReviewAsync_NullRating_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var dto = new CreatePackageReviewDto { OrderId = Guid.NewGuid(), Rating = null, Comment = "Missing rating" };
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
+        Assert.Equal("Rating must be between 1 and 5.", ex.Message);
+        _mockPackageRepo.Verify(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact(DisplayName = "UTCID24 - Coach reviewing own training package throws ValidationException")]
+    public async Task UTCID24_SubmitPackageReviewAsync_SelfReview_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var package = CreateEligiblePackage(packageId, coachId);
+        var dto = new CreatePackageReviewDto { OrderId = Guid.NewGuid(), Rating = 5, Comment = "Self rating" };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, coachId, dto));
+        Assert.Equal("You cannot review your own training package.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID25 - Locked coach account throws ValidationException")]
+    public async Task UTCID25_SubmitPackageReviewAsync_LockedCoachUser_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var package = CreateEligiblePackage(packageId, coachId);
+        package.Coach!.Coach = new User { UserId = coachId, IsLocked = true };
+        var dto = new CreatePackageReviewDto { OrderId = Guid.NewGuid(), Rating = 5 };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
+        Assert.Equal("Coach of this package is not available for review.", ex.Message);
+    }
+
+    [Theory(DisplayName = "UTCID26 - Order with REFUND_PENDING or REFUNDED status throws refund ValidationException")]
+    [InlineData(PaymentConstants.OrderStatusRefundPending)]
+    [InlineData(PaymentConstants.OrderStatusRefunded)]
+    public async Task UTCID26_SubmitPackageReviewAsync_RefundOrderStatus_ThrowsRefundValidationException(string orderStatus)
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, orderStatus);
+        var dto = new CreatePackageReviewDto { OrderId = orderId, Rating = 5 };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
+        Assert.Equal("Cannot submit or edit a review while a refund request is pending or approved.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID27 - Order with no initialized plans throws ValidationException")]
+    public async Task UTCID27_SubmitPackageReviewAsync_NoPlansInitialized_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid, planStatus: null);
+        var dto = new CreatePackageReviewDto { OrderId = orderId, Rating = 5 };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
+        Assert.Equal("You can only review a package after its training or meal plan has been activated.", ex.Message);
+    }
+
+    [Theory(DisplayName = "UTCID28 - Order with DRAFT or CANCELLED plan throws ValidationException")]
+    [InlineData("DRAFT")]
+    [InlineData("CANCELLED")]
+    public async Task UTCID28_SubmitPackageReviewAsync_InactiveOrCancelledPlan_ThrowsValidationException(string planStatus)
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid, planStatus: planStatus);
+        var dto = new CreatePackageReviewDto { OrderId = orderId, Rating = 5 };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
+        Assert.Equal("You can only review a package after its training or meal plan has been activated.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID29 - Order with PUBLISHED plan succeeds")]
+    public async Task UTCID29_SubmitPackageReviewAsync_PublishedPlan_ReturnsOk()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid, planStatus: "PUBLISHED");
+        var dto = new CreatePackageReviewDto { OrderId = orderId, Rating = 5, Comment = "Published plan review" };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        _mockReviewRepo.Setup(r => r.GetReviewByOrderIdAndTraineeAsync(orderId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Review?)null);
+
+        var result = await _service.SubmitPackageReviewAsync(packageId, traineeId, dto);
+        Assert.True(result.Success);
+    }
+
+    [Theory(DisplayName = "UTCID30 - Protocol-relative, non-HTTPS, or relative image URL throws ValidationException")]
+    [InlineData("//evil.com/x.png")]
+    [InlineData("http://cdn.example.com/1.jpg")]
+    [InlineData("img1.jpg")]
+    public async Task UTCID30_SubmitPackageReviewAsync_UnsafeOrNonHttpsImageUrl_ThrowsValidationException(string invalidUrl)
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+        var dto = new CreatePackageReviewDto
+        {
+            OrderId = orderId,
+            Rating = 5,
+            ImageUrls = new List<string> { invalidUrl }
+        };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
+        Assert.Equal("Invalid review image URL.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID31 - Review and ReviewMedia are persisted atomically in a single SaveChangesAsync call")]
+    public async Task UTCID31_SubmitPackageReviewAsync_ReviewAndMedia_SavedAtomicallyInSingleSaveChanges()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+        var dto = new CreatePackageReviewDto
+        {
+            OrderId = orderId,
+            Rating = 5,
+            Comment = "Atomic test",
+            ImageUrls = new List<string> { "https://cdn.example.com/1.jpg", "https://cdn.example.com/1.jpg", "https://cdn.example.com/2.jpg" }
+        };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        _mockReviewRepo.Setup(r => r.GetReviewByOrderIdAndTraineeAsync(orderId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Review?)null);
+
+        var events = new List<string>();
+        _mockReviewRepo.Setup(r => r.AddAsync(It.IsAny<Review>(), It.IsAny<CancellationToken>()))
+            .Callback(() => events.Add("AddReview"))
+            .Returns(Task.CompletedTask);
+        _mockReviewMediaRepo.Setup(r => r.AddAsync(It.IsAny<ReviewMedia>(), It.IsAny<CancellationToken>()))
+            .Callback(() => events.Add("AddMedia"))
+            .Returns(Task.CompletedTask);
+        _mockUow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Callback(() => events.Add("SaveChanges"))
+            .ReturnsAsync(1);
+
+        var result = await _service.SubmitPackageReviewAsync(packageId, traineeId, dto);
+
+        Assert.True(result.Success);
+        // Deduplicated 2 unique images, both added before the single SaveChanges call
+        Assert.Equal(new[] { "AddReview", "AddMedia", "AddMedia", "SaveChanges" }, events);
+        _mockUow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact(DisplayName = "UTCID32 - EnsureCanUploadReviewImagesAsync succeeds for buyer with paid order")]
+    public async Task UTCID32_EnsureCanUploadReviewImagesAsync_PaidBuyer_Succeeds()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrdersByBuyerIdAsync(traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Order> { order });
+
+        await _service.EnsureCanUploadReviewImagesAsync(packageId, traineeId);
+    }
+
+    [Fact(DisplayName = "UTCID33 - EnsureCanUploadReviewImagesAsync throws ForbiddenException for non-buyer")]
+    public async Task UTCID33_EnsureCanUploadReviewImagesAsync_NonBuyer_ThrowsForbiddenException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrdersByBuyerIdAsync(traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Order>());
+
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            _service.EnsureCanUploadReviewImagesAsync(packageId, traineeId));
+    }
+
+    [Fact(DisplayName = "UTCID34 - EnsureCanUploadReviewImagesAsync throws ValidationException for coach own package")]
+    public async Task UTCID34_EnsureCanUploadReviewImagesAsync_CoachOwnPackage_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var package = CreateEligiblePackage(packageId, coachId);
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.EnsureCanUploadReviewImagesAsync(packageId, coachId));
+    }
+
+    [Fact(DisplayName = "UTCID35 - EnsureCanUploadReviewImagesAsync throws ValidationException when all paid orders have already been reviewed and edited")]
+    public async Task UTCID35_EnsureCanUploadReviewImagesAsync_AllOrdersAlreadyEdited_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrdersByBuyerIdAsync(traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Order> { order });
+        _mockReviewRepo.Setup(r => r.GetReviewByOrderIdAndTraineeAsync(orderId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Review { ReviewId = Guid.NewGuid(), OrderId = orderId, TraineeId = traineeId, IsEdited = true });
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.EnsureCanUploadReviewImagesAsync(packageId, traineeId));
+        Assert.Equal("You have already reviewed and edited all eligible orders for this package.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID36 - EnsureCanUploadReviewImagesAsync throws ValidationException when coach is suspended or locked")]
+    public async Task UTCID36_EnsureCanUploadReviewImagesAsync_CoachSuspendedOrLocked_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId, status: "SUSPENDED");
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.EnsureCanUploadReviewImagesAsync(packageId, traineeId));
+        Assert.Equal("Coach of this package is not available for review.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID37 - EnsureCanUploadReviewImagesAsync succeeds when paid order has an unedited review")]
+    public async Task UTCID37_EnsureCanUploadReviewImagesAsync_UneditedReview_Succeeds()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreateEligiblePackage(packageId, coachId);
+        var order = CreateEligibleOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrdersByBuyerIdAsync(traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Order> { order });
+        _mockReviewRepo.Setup(r => r.GetReviewByOrderIdAndTraineeAsync(orderId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Review { ReviewId = Guid.NewGuid(), OrderId = orderId, TraineeId = traineeId, IsEdited = false });
+
+        await _service.EnsureCanUploadReviewImagesAsync(packageId, traineeId);
     }
 
     #endregion

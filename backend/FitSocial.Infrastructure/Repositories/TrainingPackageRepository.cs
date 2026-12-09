@@ -103,6 +103,21 @@ namespace FitSocial.Infrastructure.Repositories
                 cancellationToken: cancellationToken);
         }
 
+        private static IQueryable<OrderDetail> IncludeFullPurchasedDetails(IQueryable<OrderDetail> query, Guid traineeId) =>
+            query
+                .Include(od => od.Order)
+                    .ThenInclude(o => o.RefundRequests)
+                .Include(od => od.Package)
+                    .ThenInclude(p => p!.Coach)
+                        .ThenInclude(c => c.Coach)
+                .Include(od => od.Package)
+                    .ThenInclude(p => p!.Media)
+                .Include(od => od.Package)
+                    .ThenInclude(p => p!.Reviews.Where(r => r.TraineeId == traineeId))
+                        .ThenInclude(r => r.ReviewMedia)
+                .Include(od => od.TrainingPlans)
+                .Include(od => od.MealPlans);
+
         public async Task<(List<OrderDetail> Items, int TotalCount)> GetPurchasedOrderDetailsAsync(
             Guid traineeId,
             int pageNumber,
@@ -116,44 +131,29 @@ namespace FitSocial.Infrastructure.Repositories
             if (pageNumber < 1) pageNumber = 1;
             if (pageSize < 1) pageSize = 10;
 
-            var query = DbContext.Set<OrderDetail>()
-                .Include(od => od.Order)
-                    .ThenInclude(o => o.RefundRequests)
-                .Include(od => od.Package)
-                    .ThenInclude(p => p!.Coach)
-                        .ThenInclude(c => c.Coach)
-                .Include(od => od.Package)
-                    .ThenInclude(p => p!.Coach)
-                        .ThenInclude(c => c.CoachCertificates)
-                .Include(od => od.Package)
-                    .ThenInclude(p => p!.Media)
-                .Include(od => od.Package)
-                    .ThenInclude(p => p!.Reviews.Where(r => r.TraineeId == traineeId))
-                        .ThenInclude(r => r.ReviewMedia)
-                .Include(od => od.TrainingPlans)
-                .Include(od => od.MealPlans)
+            var baseQuery = DbContext.Set<OrderDetail>()
                 .Where(od => od.PackageId != null
                              && od.Package != null
                              && od.Order.BuyerId == traineeId
-                             && (od.Order.OrderType == null || od.Order.OrderType == PaymentConstants.OrderTypePackage)
+                             && (od.Order.OrderType == null || od.Order.OrderType.ToUpper() == PaymentConstants.OrderTypePackage)
                              && od.Order.OrderStatus != null
                              && PaidPurchasedStatuses.Contains(od.Order.OrderStatus.ToUpper()));
 
             if (!string.IsNullOrWhiteSpace(searchKeyword))
             {
-                var term = searchKeyword.Trim().ToLower();
-                query = query.Where(od =>
-                    (od.PackageTitle != null && od.PackageTitle.ToLower().Contains(term)) ||
-                    (od.Package != null && od.Package.Title != null && od.Package.Title.ToLower().Contains(term)) ||
-                    (od.CoachName != null && od.CoachName.ToLower().Contains(term)) ||
-                    (od.Package != null && od.Package.Coach != null && od.Package.Coach.Coach != null &&
-                     od.Package.Coach.Coach.FullName != null && od.Package.Coach.Coach.FullName.ToLower().Contains(term)));
+                var term = searchKeyword.Trim();
+                if (term.Length > 200) term = term[..200];
+                term = term.ToLower();
+
+                baseQuery = baseQuery.Where(od =>
+                    ((!string.IsNullOrEmpty(od.PackageTitle) ? od.PackageTitle : (od.Package != null ? od.Package.Title : null)) ?? string.Empty).ToLower().Contains(term) ||
+                    ((!string.IsNullOrEmpty(od.CoachName) ? od.CoachName : (od.Package != null && od.Package.Coach != null && od.Package.Coach.Coach != null ? od.Package.Coach.Coach.FullName : null)) ?? string.Empty).ToLower().Contains(term));
             }
 
             if (!string.IsNullOrWhiteSpace(packageType) && !string.Equals(packageType.Trim(), "ALL", StringComparison.OrdinalIgnoreCase))
             {
                 var normalizedType = packageType.Trim().ToUpperInvariant();
-                query = query.Where(od =>
+                baseQuery = baseQuery.Where(od =>
                     ((od.PackageType ?? (od.Package != null ? od.Package.PackageType : null) ?? "BOTH").ToUpper()) == normalizedType);
             }
 
@@ -163,19 +163,27 @@ namespace FitSocial.Infrastructure.Repositories
 
             if (!requiresInMemoryEvaluation)
             {
-                var totalSqlCount = await query.CountAsync(cancellationToken);
+                var totalSqlCount = await baseQuery.CountAsync(cancellationToken);
+                if (totalSqlCount == 0)
+                {
+                    return (new List<OrderDetail>(), 0);
+                }
+
+                var includedQuery = IncludeFullPurchasedDetails(baseQuery, traineeId);
                 var orderedSql = normalizedSort switch
                 {
-                    "OLDEST" => query
+                    "OLDEST" => includedQuery
                         .OrderBy(od => od.Order.CreatedAt ?? od.CreatedAt ?? DateTime.MinValue)
                         .ThenBy(od => od.OrderDetailsId),
-                    "PRICE_DESC" => query
+                    "PRICE_DESC" => includedQuery
                         .OrderByDescending(od => od.PackagePrice ?? (od.Package != null ? od.Package.Price : 0m))
-                        .ThenByDescending(od => od.CreatedAt),
-                    "PRICE_ASC" => query
+                        .ThenByDescending(od => od.CreatedAt)
+                        .ThenByDescending(od => od.OrderDetailsId),
+                    "PRICE_ASC" => includedQuery
                         .OrderBy(od => od.PackagePrice ?? (od.Package != null ? od.Package.Price : 0m))
-                        .ThenByDescending(od => od.CreatedAt),
-                    _ => query
+                        .ThenByDescending(od => od.CreatedAt)
+                        .ThenByDescending(od => od.OrderDetailsId),
+                    _ => includedQuery
                         .OrderByDescending(od => od.Order.CreatedAt ?? od.CreatedAt ?? DateTime.MinValue)
                         .ThenByDescending(od => od.OrderDetailsId)
                 };
@@ -190,55 +198,147 @@ namespace FitSocial.Infrastructure.Repositories
                 return (pagedItems, totalSqlCount);
             }
 
-            var allMatching = await query
-                .OrderByDescending(od => od.CreatedAt)
-                .ThenByDescending(od => od.OrderDetailsId)
+            // Step A: Lightweight projection for status/expiry evaluation without loading media, reviews, or coach details.
+            var lightweightRows = await baseQuery
+                .Select(od => new
+                {
+                    od.OrderDetailsId,
+                    od.CreatedAt,
+                    od.PackageDurationDays,
+                    od.PackagePrice,
+                    od.PackageType,
+                    OrderCreatedAt = od.Order.CreatedAt,
+                    OrderStatus = od.Order.OrderStatus,
+                    PackageDuration = od.Package!.DurationDays,
+                    PkgPrice = od.Package!.Price,
+                    PkgType = od.Package!.PackageType,
+                    RefundRequests = od.Order.RefundRequests
+                        .Select(r => new { r.Status, r.StaffNote, r.RequestedAt, r.CreatedAt })
+                        .ToList(),
+                    TrainingPlans = od.TrainingPlans
+                        .Select(p => new { p.TrainingPlanId, p.Status, p.CreatedAt })
+                        .ToList(),
+                    MealPlans = od.MealPlans
+                        .Select(m => new { m.MealPlanId, m.Status, m.CreatedAt })
+                        .ToList()
+                })
                 .AsNoTracking()
                 .AsSplitQuery()
                 .ToListAsync(cancellationToken);
 
+            // Step B: Resolve enrollment state via shared policy, filter, sort, and slice paged IDs.
             var nowUtc = DateTime.UtcNow;
-            var projected = allMatching
-                .Select(od => new
+            var evaluated = lightweightRows
+                .Select(item =>
                 {
-                    OrderDetail = od,
-                    State = PurchasedPackageEnrollmentPolicy.Resolve(od, nowUtc)
+                    var shell = new OrderDetail
+                    {
+                        OrderDetailsId = item.OrderDetailsId,
+                        CreatedAt = item.CreatedAt,
+                        PackageDurationDays = item.PackageDurationDays,
+                        PackagePrice = item.PackagePrice,
+                        PackageType = item.PackageType,
+                        Order = new Order
+                        {
+                            CreatedAt = item.OrderCreatedAt,
+                            OrderStatus = item.OrderStatus,
+                            RefundRequests = item.RefundRequests
+                                .Select(r => new RefundRequest
+                                {
+                                    Status = r.Status,
+                                    StaffNote = r.StaffNote,
+                                    RequestedAt = r.RequestedAt,
+                                    CreatedAt = r.CreatedAt
+                                })
+                                .ToList()
+                        },
+                        Package = new TrainingPackage
+                        {
+                            DurationDays = item.PackageDuration,
+                            Price = item.PkgPrice,
+                            PackageType = item.PkgType
+                        },
+                        TrainingPlans = item.TrainingPlans
+                            .Select(p => new TrainingPlan
+                            {
+                                TrainingPlanId = p.TrainingPlanId,
+                                Status = p.Status,
+                                CreatedAt = p.CreatedAt
+                            })
+                            .ToList(),
+                        MealPlans = item.MealPlans
+                            .Select(m => new MealPlan
+                            {
+                                MealPlanId = m.MealPlanId,
+                                Status = m.Status,
+                                CreatedAt = m.CreatedAt
+                            })
+                            .ToList()
+                    };
+
+                    return new
+                    {
+                        item.OrderDetailsId,
+                        Shell = shell,
+                        State = PurchasedPackageEnrollmentPolicy.Resolve(shell, nowUtc)
+                    };
                 });
 
             if (hasStatusFilter)
             {
                 var normalizedStatus = status!.Trim().ToUpperInvariant();
-                projected = projected.Where(x => string.Equals(x.State.EnrollmentStatus, normalizedStatus, StringComparison.OrdinalIgnoreCase));
+                evaluated = evaluated.Where(x => string.Equals(x.State.EnrollmentStatus, normalizedStatus, StringComparison.OrdinalIgnoreCase));
             }
 
-            projected = normalizedSort switch
+            evaluated = normalizedSort switch
             {
-                "OLDEST" => projected
-                    .OrderBy(x => x.OrderDetail.Order?.CreatedAt ?? x.OrderDetail.CreatedAt ?? DateTime.MinValue)
-                    .ThenBy(x => x.OrderDetail.OrderDetailsId),
-                "EXPIRING_SOON" => projected
+                "OLDEST" => evaluated
+                    .OrderBy(x => x.Shell.Order?.CreatedAt ?? x.Shell.CreatedAt ?? DateTime.MinValue)
+                    .ThenBy(x => x.OrderDetailsId),
+                "EXPIRING_SOON" => evaluated
                     .OrderBy(x => x.State.EnrollmentStatus == "ACTIVE" ? 0 : 1)
                     .ThenBy(x => x.State.ExpiresAt ?? DateTime.MaxValue)
-                    .ThenByDescending(x => x.OrderDetail.OrderDetailsId),
-                "PRICE_DESC" => projected
-                    .OrderByDescending(x => x.OrderDetail.PackagePrice ?? x.OrderDetail.Package?.Price ?? 0m)
-                    .ThenByDescending(x => x.OrderDetail.CreatedAt),
-                "PRICE_ASC" => projected
-                    .OrderBy(x => x.OrderDetail.PackagePrice ?? x.OrderDetail.Package?.Price ?? 0m)
-                    .ThenByDescending(x => x.OrderDetail.CreatedAt),
-                _ => projected
-                    .OrderByDescending(x => x.OrderDetail.Order?.CreatedAt ?? x.OrderDetail.CreatedAt ?? DateTime.MinValue)
-                    .ThenByDescending(x => x.OrderDetail.OrderDetailsId)
+                    .ThenByDescending(x => x.OrderDetailsId),
+                "PRICE_DESC" => evaluated
+                    .OrderByDescending(x => x.Shell.PackagePrice ?? x.Shell.Package?.Price ?? 0m)
+                    .ThenByDescending(x => x.Shell.CreatedAt)
+                    .ThenByDescending(x => x.OrderDetailsId),
+                "PRICE_ASC" => evaluated
+                    .OrderBy(x => x.Shell.PackagePrice ?? x.Shell.Package?.Price ?? 0m)
+                    .ThenByDescending(x => x.Shell.CreatedAt)
+                    .ThenByDescending(x => x.OrderDetailsId),
+                _ => evaluated
+                    .OrderByDescending(x => x.Shell.Order?.CreatedAt ?? x.Shell.CreatedAt ?? DateTime.MinValue)
+                    .ThenByDescending(x => x.OrderDetailsId)
             };
 
-            var materialized = projected.Select(x => x.OrderDetail).ToList();
-            var totalCount = materialized.Count;
-            var items = materialized
+            var rankedIds = evaluated.Select(x => x.OrderDetailsId).ToList();
+            var totalCount = rankedIds.Count;
+            var pagedIds = rankedIds
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
                 .ToList();
 
-            return (items, totalCount);
+            if (pagedIds.Count == 0)
+            {
+                return (new List<OrderDetail>(), totalCount);
+            }
+
+            // Step C: Fetch full entity graphs ONLY for the current page and preserve evaluated sort order.
+            var loaded = await IncludeFullPurchasedDetails(
+                    DbContext.Set<OrderDetail>().Where(od => pagedIds.Contains(od.OrderDetailsId)),
+                    traineeId)
+                .AsNoTracking()
+                .AsSplitQuery()
+                .ToListAsync(cancellationToken);
+
+            var byId = loaded.ToDictionary(od => od.OrderDetailsId);
+            var orderedItems = pagedIds
+                .Where(id => byId.ContainsKey(id))
+                .Select(id => byId[id])
+                .ToList();
+
+            return (orderedItems, totalCount);
         }
     }
 }

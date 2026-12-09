@@ -110,7 +110,7 @@
                                 </div>
                                 @if (r.AppealedAt.HasValue)
                                 {
-                                    <small class="muted">@r.AppealedAt.Value.ToLocalTime().ToString("MMM dd, HH:mm")</small>
+                                    <small class="muted">@FormatLocalDateTime(r.AppealedAt.Value, "MMM dd, HH:mm")</small>
                                 }
                             </td>
                             <td>
@@ -154,7 +154,10 @@
                                 }
                             </td>
                             <td>
-                                <small class="muted">@(r.CreatedAt?.ToLocalTime().ToString("MMM dd, yyyy") ?? "N/A")</small>
+                                @{
+                                    var submittedAt = r.AppealedAt ?? r.CreatedAt;
+                                }
+                                <small class="muted">@(submittedAt.HasValue ? FormatLocalDateTime(submittedAt.Value, "MMM dd, yyyy") : "N/A")</small>
                             </td>
                             <td class="text-end whitespace-nowrap">
                                 <button type="button" class="row-btn view" @onclick="() => OpenAppealModal(r)">
@@ -240,7 +243,7 @@
                                 </div>
                                 <div>
                                     <span style="color:#64748b;display:block;margin-bottom:2px;">Submitted:</span>
-                                    <strong>@(selectedAppeal.CreatedAt?.ToLocalTime().ToString("f") ?? "N/A")</strong>
+                                    <strong>@(selectedAppeal.CreatedAt.HasValue ? FormatLocalDateTime(selectedAppeal.CreatedAt.Value, "f") : "N/A")</strong>
                                 </div>
                                 <div style="grid-column:span 2;">
                                     <span style="color:#64748b;display:block;margin-bottom:2px;">Report Reason:</span>
@@ -259,9 +262,13 @@
                                 <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
                                     @foreach (var m in selectedAppeal.Media)
                                     {
-                                        <a href="@m.MediaUrl" target="_blank" rel="noopener noreferrer" style="display:block;border-radius:6px;overflow:hidden;border:1px solid #e2e8f0;" title="Click to view full image">
-                                            <img src="@m.MediaUrl" alt="Evidence" style="width:72px;height:72px;object-fit:cover;" />
-                                        </a>
+                                        var safeMediaUrl = GetSafeMediaUrl(m.MediaUrl);
+                                        if (safeMediaUrl != null)
+                                        {
+                                            <a href="@safeMediaUrl" target="_blank" rel="noopener noreferrer" style="display:block;border-radius:6px;overflow:hidden;border:1px solid #e2e8f0;" title="Click to view full image">
+                                                <img src="@safeMediaUrl" alt="Evidence" style="width:72px;height:72px;object-fit:cover;" />
+                                            </a>
+                                        }
                                     }
                                 </div>
                             </div>
@@ -274,7 +281,7 @@
                                 @if (selectedAppeal.AppealedAt.HasValue)
                                 {
                                     <small style="margin-left:auto;color:#94a3b8;font-size:.68rem;">
-                                        @selectedAppeal.AppealedAt.Value.ToLocalTime().ToString("f")
+                                        @FormatLocalDateTime(selectedAppeal.AppealedAt.Value, "f")
                                     </small>
                                 }
                             </div>
@@ -291,15 +298,20 @@
                                 <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
                                     @foreach (var m in selectedAppeal.AppealMedia)
                                     {
+                                        var safeAppealMediaUrl = GetSafeMediaUrl(m.MediaUrl);
+                                        if (safeAppealMediaUrl == null)
+                                        {
+                                            continue;
+                                        }
                                         var isVideo = string.Equals(m.MediaType, "VIDEO", StringComparison.OrdinalIgnoreCase)
-                                            || (m.MediaUrl?.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ?? false)
-                                            || (m.MediaUrl?.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) ?? false);
+                                            || safeAppealMediaUrl.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)
+                                            || safeAppealMediaUrl.EndsWith(".webm", StringComparison.OrdinalIgnoreCase);
                                         var isDoc = !string.IsNullOrEmpty(m.MediaType) &&
                                             !string.Equals(m.MediaType, "IMAGE", StringComparison.OrdinalIgnoreCase);
 
                                         if (isVideo || isDoc)
                                         {
-                                            <a href="@m.MediaUrl" target="_blank" rel="noopener noreferrer"
+                                            <a href="@safeAppealMediaUrl" target="_blank" rel="noopener noreferrer"
                                                style="display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:6px;border:1px solid #f0abfc;background:#fff;color:#a21caf;font-size:.75rem;font-weight:600;text-decoration:none;"
                                                title="Open supporting file">
                                                 <AppIcon Name="doc" />
@@ -308,8 +320,8 @@
                                         }
                                         else
                                         {
-                                            <a href="@m.MediaUrl" target="_blank" rel="noopener noreferrer" style="display:block;border-radius:6px;overflow:hidden;border:1px solid #f0abfc;" title="Click to view full evidence">
-                                                <img src="@m.MediaUrl" alt="Appeal Evidence" style="width:72px;height:72px;object-fit:cover;" />
+                                            <a href="@safeAppealMediaUrl" target="_blank" rel="noopener noreferrer" style="display:block;border-radius:6px;overflow:hidden;border:1px solid #f0abfc;" title="Click to view full evidence">
+                                                <img src="@safeAppealMediaUrl" alt="Appeal Evidence" style="width:72px;height:72px;object-fit:cover;" />
                                             </a>
                                         }
                                     }
@@ -339,7 +351,7 @@
                                     }
                                     @if (selectedAppeal.AppealReviewedAt.HasValue)
                                     {
-                                        <div style="margin-top:4px;color:#64748b;">Reviewed: @selectedAppeal.AppealReviewedAt.Value.ToLocalTime().ToString("f")</div>
+                                        <div style="margin-top:4px;color:#64748b;">Reviewed: @FormatLocalDateTime(selectedAppeal.AppealReviewedAt.Value, "f")</div>
                                     }
                                 </div>
                             </div>
@@ -347,53 +359,106 @@
                         else
                         {
                             <!-- Reviewer Action Area -->
+                            var canRemoveViolation = selectedAppeal.ReportedUserViolationCount > 0;
+                            var canUnblockAccount = selectedAppeal.ReportedUserIsLocked == true
+                                || string.Equals(selectedAppeal.ReportedUserCoachStatus, "BLOCKED", StringComparison.OrdinalIgnoreCase);
+
                             <div class="modal-actions-box">
                                 <div style="display:flex;align-items:center;gap:6px;margin-bottom:10px;">
                                     <AppIcon Name="shield" />
                                     <strong style="font-size:.85rem;color:#1e293b;">Reviewer Actions</strong>
                                 </div>
 
+                                @if (!string.IsNullOrWhiteSpace(modalErrorMessage))
+                                {
+                                    <div class="auth-alert error" role="alert" style="margin-bottom:10px;">
+                                        <span>@modalErrorMessage</span>
+                                    </div>
+                                }
+
                                 <!-- Review Note -->
                                 <div style="margin-bottom:12px;">
-                                    <label style="font-size:.75rem;font-weight:600;color:#374151;display:block;margin-bottom:4px;">Review Note (optional, max 1,000 chars):</label>
+                                    <label style="font-size:.75rem;font-weight:600;color:#374151;display:block;margin-bottom:4px;">
+                                        Review Note (required when rejecting, max 1,000 chars):
+                                    </label>
                                     <textarea @bind="reviewNote"
+                                              @bind:event="oninput"
                                               maxlength="1000"
                                               style="width:100%;font-size:.78rem;padding:8px;border:1px solid #d1d5db;border-radius:8px;resize:vertical;"
                                               rows="2"
                                               placeholder="Explain your decision..."></textarea>
+                                    <div style="text-align:right;font-size:.68rem;color:#94a3b8;margin-top:2px;">
+                                        @((reviewNote?.Length ?? 0))/1000
+                                    </div>
                                 </div>
 
-                                <!-- Approve buttons -->
-                                <p style="font-size:.75rem;font-weight:700;color:#15803d;margin-bottom:8px;">Approve Appeal — choose action:</p>
-                                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px;">
-                                    <button type="button" class="btn-appeal-approve"
-                                            @onclick='() => SubmitReviewAsync("APPROVED", true, false)'
-                                            disabled="@isProcessing">
-                                        <span>Approve &amp; Remove Violation</span>
-                                        <small>Reduces violation count by 1</small>
-                                    </button>
-                                    <button type="button" class="btn-appeal-unblock"
-                                            @onclick='() => SubmitReviewAsync("APPROVED", false, true)'
-                                            disabled="@isProcessing">
-                                        <span>Approve &amp; Unblock Account</span>
-                                        <small>Restores account access</small>
-                                    </button>
-                                    <button type="button" class="btn-appeal-both"
-                                            @onclick='() => SubmitReviewAsync("APPROVED", true, true)'
-                                            disabled="@isProcessing">
-                                        <span>Approve &amp; Do Both</span>
-                                        <small>Remove violation + unblock</small>
-                                    </button>
-                                </div>
+                                @if (pendingDecision != null)
+                                {
+                                    <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px 12px;margin-bottom:10px;">
+                                        <div style="font-size:.78rem;font-weight:700;color:#9a3412;margin-bottom:8px;">
+                                            Confirm irreversible action: @pendingActionLabel?
+                                        </div>
+                                        <div style="display:flex;gap:8px;justify-content:flex-end;">
+                                            <button type="button" class="btn-modal-cancel" @onclick="CancelPendingConfirmation" disabled="@isProcessing">Cancel</button>
+                                            <button type="button"
+                                                    class="@(pendingDecision == "APPROVED" ? "btn-appeal-approve" : "btn-appeal-reject")"
+                                                    style="padding:6px 14px;"
+                                                    @onclick="ConfirmPendingReviewAsync"
+                                                    disabled="@isProcessing">
+                                                @(isProcessing ? "Processing..." : "Confirm")
+                                            </button>
+                                        </div>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <!-- Approve buttons -->
+                                    <p style="font-size:.75rem;font-weight:700;color:#15803d;margin-bottom:8px;">Approve Appeal — choose action:</p>
+                                    @if (canRemoveViolation || canUnblockAccount)
+                                    {
+                                        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px;">
+                                            <button type="button" class="btn-appeal-approve"
+                                                    @onclick='() => RequestReviewConfirmation("APPROVED", true, false, "Approve & Remove Violation")'
+                                                    disabled="@(isProcessing || !canRemoveViolation)">
+                                                <span>Approve &amp; Remove Violation</span>
+                                                <small>Reduces violation count by 1</small>
+                                            </button>
+                                            <button type="button" class="btn-appeal-unblock"
+                                                    @onclick='() => RequestReviewConfirmation("APPROVED", false, true, "Approve & Unblock Account")'
+                                                    disabled="@(isProcessing || !canUnblockAccount)">
+                                                <span>Approve &amp; Unblock Account</span>
+                                                <small>Restores account access</small>
+                                            </button>
+                                            <button type="button" class="btn-appeal-both"
+                                                    @onclick='() => RequestReviewConfirmation("APPROVED", true, true, "Approve & Do Both")'
+                                                    disabled="@(isProcessing || !(canRemoveViolation && canUnblockAccount))">
+                                                <span>Approve &amp; Do Both</span>
+                                                <small>Remove violation + unblock</small>
+                                            </button>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <div style="margin-bottom:12px;">
+                                            <button type="button" class="btn-appeal-approve"
+                                                    style="width:100%;"
+                                                    @onclick='() => RequestReviewConfirmation("APPROVED", false, false, "Approve Appeal (Record Only)")'
+                                                    disabled="@isProcessing">
+                                                <span>Approve Appeal (Record Only)</span>
+                                                <small>User has 0 violations and active account</small>
+                                            </button>
+                                        </div>
+                                    }
 
-                                <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
-                                    <button type="button" class="btn-appeal-reject"
-                                            style="width:100%;"
-                                            @onclick='() => SubmitReviewAsync("REJECTED", false, false)'
-                                            disabled="@isProcessing">
-                                        @(isProcessing ? "Processing..." : "Reject Appeal")
-                                    </button>
-                                </div>
+                                    <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
+                                        <button type="button" class="btn-appeal-reject"
+                                                style="width:100%;"
+                                                @onclick='() => RequestReviewConfirmation("REJECTED", false, false, "Reject Appeal")'
+                                                disabled="@isProcessing">
+                                            Reject Appeal
+                                        </button>
+                                    </div>
+                                }
                             </div>
                         }
                     </div>
@@ -427,11 +492,17 @@
     private PagedResult<ReportListItemDto> pagedAppeals = new();
     private CancellationTokenSource? _searchDebounceCts;
     private int _loadVersion;
+    private int _modalLoadVersion;
     private bool isLoading = false;
 
     private bool showReviewModal = false;
     private ReportListItemDto? selectedAppeal;
     private string reviewNote = "";
+    private string? modalErrorMessage;
+    private string? pendingDecision;
+    private bool pendingRemoveViolation;
+    private bool pendingUnblockAccount;
+    private string pendingActionLabel = "";
     private bool isProcessing = false;
 
     protected override async Task OnInitializedAsync()
@@ -470,10 +541,10 @@
                 toastType = "error";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             if (version != _loadVersion) return;
-            toastMessage = $"Unable to load appeals: {ex.Message}";
+            toastMessage = "Unable to load appeals right now. Please try again.";
             toastType = "error";
         }
         finally
@@ -537,27 +608,37 @@
 
     private async Task OpenAppealModal(ReportListItemDto appeal)
     {
+        var modalVersion = ++_modalLoadVersion;
         selectedAppeal = appeal;
         reviewNote = "";
+        modalErrorMessage = null;
+        pendingDecision = null;
+        pendingActionLabel = "";
         showReviewModal = true;
         LoadingService.Show("Loading appeal details...");
         try
         {
             var res = await ReportService.GetReportByIdAsync(appeal.ReportId);
+            if (modalVersion != _modalLoadVersion || !showReviewModal || selectedAppeal?.ReportId != appeal.ReportId)
+            {
+                return;
+            }
+
             if (res.Success && res.Data != null)
             {
                 selectedAppeal = res.Data;
             }
             else if (!res.Success && !string.IsNullOrEmpty(res.Message))
             {
-                toastMessage = $"Unable to refresh appeal details: {res.Message}";
-                toastType = "error";
+                modalErrorMessage = res.Message;
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            toastMessage = $"Unable to refresh appeal details: {ex.Message}";
-            toastType = "error";
+            if (modalVersion == _modalLoadVersion && showReviewModal)
+            {
+                modalErrorMessage = "Unable to refresh appeal details right now.";
+            }
         }
         finally
         {
@@ -568,14 +649,69 @@
     private void CloseReviewModal()
     {
         if (isProcessing) return;
+        _modalLoadVersion++;
         showReviewModal = false;
         selectedAppeal = null;
         reviewNote = "";
+        modalErrorMessage = null;
+        pendingDecision = null;
+        pendingActionLabel = "";
+    }
+
+    private void RequestReviewConfirmation(string decision, bool removeViolation, bool unblockAccount, string label)
+    {
+        modalErrorMessage = null;
+        var trimmedNote = reviewNote?.Trim();
+
+        if (!string.IsNullOrEmpty(trimmedNote) && trimmedNote.Length > 1000)
+        {
+            modalErrorMessage = "Review note cannot exceed 1000 characters.";
+            return;
+        }
+
+        if (decision == "REJECTED" && string.IsNullOrWhiteSpace(trimmedNote))
+        {
+            modalErrorMessage = "Please enter a review note explaining why the appeal is rejected.";
+            return;
+        }
+
+        pendingDecision = decision;
+        pendingRemoveViolation = removeViolation;
+        pendingUnblockAccount = unblockAccount;
+        pendingActionLabel = label;
+    }
+
+    private void CancelPendingConfirmation()
+    {
+        if (isProcessing) return;
+        pendingDecision = null;
+        pendingActionLabel = "";
+    }
+
+    private async Task ConfirmPendingReviewAsync()
+    {
+        if (pendingDecision == null) return;
+        await SubmitReviewAsync(pendingDecision, pendingRemoveViolation, pendingUnblockAccount);
     }
 
     private async Task SubmitReviewAsync(string decision, bool removeViolation, bool unblockAccount)
     {
         if (selectedAppeal == null || isProcessing) return;
+
+        modalErrorMessage = null;
+        var trimmedNote = reviewNote?.Trim();
+        if (!string.IsNullOrEmpty(trimmedNote) && trimmedNote.Length > 1000)
+        {
+            modalErrorMessage = "Review note cannot exceed 1000 characters.";
+            return;
+        }
+
+        if (decision == "REJECTED" && string.IsNullOrWhiteSpace(trimmedNote))
+        {
+            modalErrorMessage = "Please enter a review note explaining why the appeal is rejected.";
+            return;
+        }
+
         isProcessing = true;
         LoadingService.Show("Submitting appeal decision...");
         try
@@ -583,7 +719,7 @@
             var request = new ReviewAppealRequest
             {
                 AppealStatus = decision,
-                AppealReviewNote = string.IsNullOrWhiteSpace(reviewNote) ? null : reviewNote.Trim(),
+                AppealReviewNote = string.IsNullOrWhiteSpace(trimmedNote) ? null : trimmedNote,
                 RemoveViolation = removeViolation,
                 UnblockAccount = unblockAccount
             };
@@ -595,29 +731,51 @@
                 var desc = decision == "APPROVED"
                     ? removeViolation && unblockAccount ? "approved (violation removed + unblocked)"
                     : removeViolation ? "approved (violation removed)"
-                    : "approved (account unblocked)"
+                    : unblockAccount ? "approved (account unblocked)"
+                    : "approved"
                     : "rejected";
                 toastMessage = $"Appeal #{ShortId(selectedAppeal.ReportId)} has been {desc}.";
                 toastType = "info";
+                pendingDecision = null;
+                pendingActionLabel = "";
                 showReviewModal = false;
                 await LoadAppealsAsync();
             }
             else
             {
-                toastMessage = res.Message ?? "Failed to review appeal.";
-                toastType = "error";
+                modalErrorMessage = res.Message ?? "Failed to review appeal.";
+                pendingDecision = null;
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            toastMessage = $"Error: {ex.Message}";
-            toastType = "error";
+            modalErrorMessage = "An unexpected error occurred while submitting your decision. Please try again.";
+            pendingDecision = null;
         }
         finally
         {
             isProcessing = false;
             LoadingService.Hide();
         }
+    }
+
+    private static string? GetSafeMediaUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var trimmed = url.Trim();
+        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            && (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            ? trimmed
+            : null;
+    }
+
+    private static string FormatLocalDateTime(DateTime dt, string format)
+    {
+        var local = dt.Kind == DateTimeKind.Local
+            ? dt
+            : DateTime.SpecifyKind(dt, DateTimeKind.Utc).ToLocalTime();
+        return local.ToString(format);
     }
 
     private static string ShortId(Guid? id)

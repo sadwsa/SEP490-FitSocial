@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FitSocial.Application.DTOs.TrainingPackage;
@@ -81,20 +82,28 @@ public class WriteReviewForCoachServiceTests
         Guid packageId,
         string? orderStatus = PaymentConstants.OrderStatusPaid)
     {
+        var orderDetail = new OrderDetail
+        {
+            OrderDetailsId = Guid.NewGuid(),
+            OrderId = orderId,
+            PackageId = packageId
+        };
+        orderDetail.TrainingPlans = new List<TrainingPlan>
+        {
+            new()
+            {
+                TrainingPlanId = Guid.NewGuid(),
+                OrderDetailsId = orderDetail.OrderDetailsId,
+                Status = "ACTIVE"
+            }
+        };
+
         return new Order
         {
             OrderId = orderId,
             BuyerId = traineeId,
             OrderStatus = orderStatus,
-            OrderDetails = new List<OrderDetail>
-            {
-                new()
-                {
-                    OrderDetailsId = Guid.NewGuid(),
-                    OrderId = orderId,
-                    PackageId = packageId
-                }
-            }
+            OrderDetails = new List<OrderDetail> { orderDetail }
         };
     }
 
@@ -437,7 +446,14 @@ public class WriteReviewForCoachServiceTests
             OrderId = orderId,
             Rating = 5,
             Comment = "Review with 5 images",
-            ImageUrls = new List<string> { "1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg" }
+            ImageUrls = new List<string>
+            {
+                "https://cdn.example.com/1.jpg",
+                "https://cdn.example.com/2.jpg",
+                "https://cdn.example.com/3.jpg",
+                "https://cdn.example.com/4.jpg",
+                "https://cdn.example.com/5.jpg"
+            }
         };
 
         var savedReview = new Review { ReviewId = Guid.NewGuid(), OrderId = orderId, PackageId = packageId, TraineeId = traineeId, Rating = 5 };
@@ -474,7 +490,15 @@ public class WriteReviewForCoachServiceTests
             OrderId = orderId,
             Rating = 5,
             Comment = "Too many review images",
-            ImageUrls = new List<string> { "1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg", "6.jpg" }
+            ImageUrls = new List<string>
+            {
+                "https://cdn.example.com/1.jpg",
+                "https://cdn.example.com/2.jpg",
+                "https://cdn.example.com/3.jpg",
+                "https://cdn.example.com/4.jpg",
+                "https://cdn.example.com/5.jpg",
+                "https://cdn.example.com/6.jpg"
+            }
         };
 
         _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
@@ -733,6 +757,136 @@ public class WriteReviewForCoachServiceTests
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
         Assert.Equal("Invalid review image URL.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID23 - Image URL exceeding 2048 characters throws ValidationException")]
+    public async Task UTCID23_WriteReview_ImageUrlExceeding2048Chars_ThrowsValidationException()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreatePackage(packageId, coachId);
+        var order = CreateOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+        var longUrl = "https://cdn.example.com/" + new string('a', 2030) + ".jpg";
+        var dto = new CreatePackageReviewDto
+        {
+            OrderId = orderId,
+            Rating = 5,
+            Comment = "Review with oversized URL",
+            ImageUrls = new List<string> { longUrl }
+        };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            _service.SubmitPackageReviewAsync(packageId, traineeId, dto));
+        Assert.Equal("Invalid review image URL.", ex.Message);
+    }
+
+    [Fact(DisplayName = "UTCID24 - Multiline review comment encodes HTML and converts newlines to <br/> in email")]
+    public async Task UTCID24_WriteReview_MultilineComment_FormatsNewlinesInEmail()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreatePackage(packageId, coachId);
+        var order = CreateOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+        var dto = new CreatePackageReviewDto
+        {
+            OrderId = orderId,
+            Rating = 5,
+            Comment = "Line 1 <script>\nLine 2",
+            ImageUrls = new List<string>()
+        };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        _mockReviewRepo.Setup(r => r.GetReviewByOrderIdAndTraineeAsync(orderId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Review?)null);
+        _mockUserRepo.Setup(r => r.GetByIdAsync(coachId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new User { UserId = coachId, FullName = "Coach Minh", Email = "minh.coach@example.com" });
+        _mockUserRepo.Setup(r => r.GetByIdAsync(traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new User { UserId = traineeId, FullName = "Trainee Lan" });
+
+        var result = await _service.SubmitPackageReviewAsync(packageId, traineeId, dto);
+
+        Assert.True(result.Success);
+        _mockEmailService.Verify(e => e.SendEmailAsync(
+            "minh.coach@example.com",
+            It.IsAny<string>(),
+            It.Is<string>(body =>
+                body.Contains("Line 1 &lt;script&gt;<br/>Line 2") &&
+                body.Contains("<blockquote"))), Times.Once);
+    }
+
+    [Fact(DisplayName = "UTCID25 - Empty review comment omits empty blockquote in email body")]
+    public async Task UTCID25_WriteReview_EmptyComment_OmitsBlockquoteInEmail()
+    {
+        var packageId = Guid.NewGuid();
+        var coachId = Guid.NewGuid();
+        var traineeId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        var package = CreatePackage(packageId, coachId);
+        var order = CreateOrder(orderId, traineeId, packageId, PaymentConstants.OrderStatusPaid);
+        var dto = new CreatePackageReviewDto
+        {
+            OrderId = orderId,
+            Rating = 5,
+            Comment = "   ",
+            ImageUrls = new List<string>()
+        };
+
+        _mockPackageRepo.Setup(r => r.GetByIdAsync(packageId, It.IsAny<CancellationToken>())).ReturnsAsync(package);
+        _mockOrderRepo.Setup(r => r.GetOrderByIdWithDetailsAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        _mockReviewRepo.Setup(r => r.GetReviewByOrderIdAndTraineeAsync(orderId, traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Review?)null);
+        _mockUserRepo.Setup(r => r.GetByIdAsync(coachId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new User { UserId = coachId, FullName = "Coach Minh", Email = "minh.coach@example.com" });
+        _mockUserRepo.Setup(r => r.GetByIdAsync(traineeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new User { UserId = traineeId, FullName = "Trainee Lan" });
+
+        var result = await _service.SubmitPackageReviewAsync(packageId, traineeId, dto);
+
+        Assert.True(result.Success);
+        _mockEmailService.Verify(e => e.SendEmailAsync(
+            "minh.coach@example.com",
+            It.IsAny<string>(),
+            It.Is<string>(body => !body.Contains("<blockquote"))), Times.Once);
+    }
+
+    [Fact(DisplayName = "UTCID26 - GetPackageReviewsAsync returns ReviewMedia sorted ascending by SortOrder")]
+    public async Task UTCID26_GetPackageReviewsAsync_SortsMediaBySortOrder()
+    {
+        var packageId = Guid.NewGuid();
+        var review = new Review
+        {
+            ReviewId = Guid.NewGuid(),
+            PackageId = packageId,
+            TraineeId = Guid.NewGuid(),
+            Rating = 5,
+            Comment = "Ordered media",
+            ReviewMedia = new List<ReviewMedia>
+            {
+                new() { ReviewMediaId = Guid.NewGuid(), MediaUrl = "https://cdn.example.com/2.jpg", SortOrder = 2 },
+                new() { ReviewMediaId = Guid.NewGuid(), MediaUrl = "https://cdn.example.com/0.jpg", SortOrder = 0 },
+                new() { ReviewMediaId = Guid.NewGuid(), MediaUrl = "https://cdn.example.com/1.jpg", SortOrder = 1 }
+            }
+        };
+
+        _mockReviewRepo.Setup(r => r.GetReviewsByPackageIdAsync(packageId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Review> { review });
+
+        var result = await _service.GetPackageReviewsAsync(packageId);
+
+        Assert.True(result.Success);
+        var returnedMedia = Assert.Single(result.Data!.Reviews).Media;
+        Assert.Equal(new[] { 0, 1, 2 }, returnedMedia.Select(m => m.SortOrder).ToArray());
     }
 
     #endregion

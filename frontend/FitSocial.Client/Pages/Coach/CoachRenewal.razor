@@ -30,8 +30,8 @@
             var currentDaysLeft = currentSubscription.EndDay.HasValue ? (currentSubscription.EndDay.Value - DateTime.UtcNow).Days : 0;
             var isExpired = currentSubscription.Status == "EXPIRED" || (currentSubscription.EndDay.HasValue && currentSubscription.EndDay.Value < DateTime.UtcNow);
 
-            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 mb-4">
-                <div class="flex flex-row gap-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+                <div class="flex flex-row items-center gap-4">
                     <div class="relative w-32 h-32 flex-shrink-0 overflow-hidden rounded-xl border border-gray-100">
                         @if (!string.IsNullOrWhiteSpace(currentPlan?.ImageUrl))
                         {
@@ -52,10 +52,10 @@
                             </span>
                         </div>
                     </div>
-                    <div class="flex-1 min-w-0">
-                        <h3 class="font-black text-base text-gray-900 mb-1">@currentSubscription.PlanDescription</h3>
-                        <p class="text-sm font-bold text-[#FF5500] mb-1 whitespace-nowrap">@((currentPlan?.Amount ?? 0).ToString("N0")) @(currentPlan?.Currency ?? "VND")</p>
-                        <p class="text-xs text-gray-500 mb-1">@(currentPlan?.SubscriptionDuration ?? 0) months • @(currentPlan?.TrainingPackageDuration ?? 0) days training</p>
+                    <div class="flex-1 min-w-0 space-y-1">
+                        <h3 class="font-black text-base text-gray-900">@currentSubscription.PlanDescription</h3>
+                        <p class="text-sm font-bold text-[#FF5500] whitespace-nowrap">@((currentPlan?.Amount ?? 0).ToString("N0")) @(currentPlan?.Currency ?? "VND")</p>
+                        <p class="text-xs text-gray-500">@(currentPlan?.SubscriptionDuration ?? 0) months • @(currentPlan?.TrainingPackageDuration ?? 0) days training</p>
                         <p class="text-xs text-gray-400">Expires @currentSubscription.EndDay?.ToString("dd/MM/yyyy")</p>
                     </div>
                 </div>
@@ -63,7 +63,7 @@
         }
         else
         {
-            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 mb-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
                 <div class="flex flex-row items-center gap-3">
                     <div class="w-24 h-24 flex-shrink-0 rounded-xl bg-gray-100 flex items-center justify-center">
                         <svg class="w-12 h-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg>
@@ -114,11 +114,11 @@
         {
             @if (!string.IsNullOrEmpty(subErrorMessage))
             {
-                <div class="bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl text-sm text-center mb-4">@subErrorMessage</div>
+                <div class="bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl text-sm text-center">@subErrorMessage</div>
             }
             else
             {
-                <p class="text-sm text-gray-500 text-center mt-4">You don't have an active subscription yet. Select a plan above to get started.</p>
+                <p class="text-sm text-gray-500 text-center">You don't have an active subscription yet. Select a plan above to get started.</p>
             }
         }
     }

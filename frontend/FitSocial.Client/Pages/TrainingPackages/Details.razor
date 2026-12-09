@@ -633,7 +633,10 @@
     private async Task LoadReviewsAsync()
     {
         isLoadingReviews = true;
-        var res = await PackageService.GetPackageReviewsAsync(Id);
+        var requestedId = Id;
+        var res = await PackageService.GetPackageReviewsAsync(requestedId);
+        // Không ghi đè review của gói mới bằng response của gói cũ.
+        if (loadedPackageId != requestedId) return;
         if (res.Success && res.Data != null)
         {
             reviewSummary = res.Data;
@@ -707,6 +710,10 @@
   
 
 
+    // Route /training-packages/{Id} dùng lại CÙNG component instance khi đổi Id,
+    // nên phải load lại dữ liệu trong OnParametersSetAsync (OnInitializedAsync chỉ chạy 1 lần).
+    private Guid? loadedPackageId;
+
     protected override async Task OnInitializedAsync()
     {
         // Topbar do AppShellLayout render: đăng ký hành vi tìm kiếm cho trang này
@@ -725,14 +732,38 @@
         Shell.SearchClearHandler = () => { ClearHeaderSearch(); return Task.CompletedTask; };
 
         await LoadUserInfoAsync();
-        var response = await PackageService.GetPackageByIdAsync(Id);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Chỉ tải lại khi Id thực sự đổi; bỏ qua các lần parameter set do tương tác
+        // trên chính trang này (filter review, thêm giỏ hàng, ...) gây ra.
+        if (loadedPackageId == Id) return;
+        loadedPackageId = Id;
+
+        isLoading = true;
+        package = null;
+        selectedImageUrl = null;
+        errorMessage = "Package not found.";
+        inCart = false;
+        hasPurchased = false;
+        selectedStarFilter = null;
+        reviewSummary = new PackageReviewSummaryDto();
+        activeReplyingReviewId = null;
+        replyText = string.Empty;
+        StateHasChanged();
+
+        var requestedId = Id;
+        var response = await PackageService.GetPackageByIdAsync(requestedId);
+        // Người dùng có thể bấm sang gói khác trong lúc đang tải: bỏ qua response cũ.
+        if (loadedPackageId != requestedId) return;
+
         if (response.Success)
         {
             package = response.Data;
             selectedImageUrl = package?.ImageUrls?.FirstOrDefault();
             await CheckCartStatusAsync();
             await CheckPurchasedStatusAsync();
-            // THÊM DÒNG NÀY ĐỂ TẢI REVIEWS:
             await LoadReviewsAsync();
         }
         else

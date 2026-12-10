@@ -1,0 +1,9 @@
+UTCID,Type,Result_HasPayouts,Result_PayoutStatus,Result_FutureCycle,Result_NetAmount,Result_HasBank,Result_ReportCount,Result_CoachNameNull,Result_CoachEmailNull,Result_ProcessedByNameNull,Result_ProcessedByEmailNull,Result_AmountsNull,StatusFilter,ExpectedSuccess,ExpectedMessage,ExpectedCanProcess,ExpectedBlockReason
+UTCID01,N,FALSE,,,,FALSE,0,FALSE,FALSE,FALSE,FALSE,FALSE,,TRUE,Payout history retrieved successfully.,FALSE,
+UTCID02,N,TRUE,PENDING,FALSE,85000,TRUE,0,FALSE,FALSE,FALSE,FALSE,FALSE, paid ,TRUE,Payout history retrieved successfully.,TRUE,
+UTCID03,A,TRUE,COMPLETED,FALSE,85000,TRUE,0,FALSE,FALSE,FALSE,FALSE,FALSE,,TRUE,Payout history retrieved successfully.,FALSE,
+UTCID04,A,TRUE,PENDING,TRUE,85000,TRUE,0,FALSE,FALSE,FALSE,FALSE,FALSE,,TRUE,Payout history retrieved successfully.,FALSE,Cannot pay a future cycle yet. Cycle 12/2099 becomes payable once December 2099 arrives.
+UTCID05,A,TRUE,PENDING,FALSE,0,TRUE,0,FALSE,FALSE,FALSE,FALSE,FALSE,,TRUE,Payout history retrieved successfully.,FALSE,Pending payout has no positive disbursement balance.
+UTCID06,A,TRUE,PENDING,FALSE,85000,FALSE,0,FALSE,FALSE,FALSE,FALSE,FALSE,,TRUE,Payout history retrieved successfully.,FALSE,Coach has not added or activated a valid bank account.
+UTCID07,A,TRUE,PENDING,FALSE,85000,TRUE,2,FALSE,FALSE,FALSE,FALSE,FALSE,,TRUE,Payout history retrieved successfully.,FALSE,Coach has 2 unresolved report(s). Resolve reports before payout.
+UTCID08,N,TRUE,PENDING,FALSE,85000,TRUE,0,TRUE,FALSE,TRUE,FALSE,TRUE,,TRUE,Payout history retrieved successfully.,TRUE,

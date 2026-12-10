@@ -1,0 +1,370 @@
+@namespace FitSocial.Client.Components
+@inject IReportService ReportService
+
+@if (IsVisible && ReportedUserId.HasValue)
+{
+    <div class="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs transition-all animate-in fade-in"
+         @onclick="CloseModal">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-gray-100 animate-in zoom-in-95 duration-150"
+             @onclick:stopPropagation="true">
+            <!-- Modal Header -->
+            <div class="flex items-center justify-between pb-3 border-b border-gray-100 mb-4">
+                <div>
+                    <h3 class="font-bold text-gray-900 text-base">
+                        Report @(IsCoach ? "Coach" : "User")
+                    </h3>
+                    <p class="text-xs text-gray-500 mt-0.5 truncate max-w-[260px]">
+                        @(string.IsNullOrWhiteSpace(ReportedUserName) ? "Submit an issue regarding this account" : $"Reporting {ReportedUserName}")
+                    </p>
+                </div>
+                <button type="button" @onclick="CloseModal" disabled="@isSubmitting"
+                        class="text-gray-400 hover:text-gray-600 p-1 rounded-full hover:bg-gray-100 transition cursor-pointer disabled:opacity-50">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Error Banner -->
+            @if (!string.IsNullOrWhiteSpace(apiErrorMessage))
+            {
+                <div class="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2 animate-in fade-in">
+                    <svg class="w-4 h-4 flex-shrink-0 text-red-500" fill="currentColor" viewBox="0 0 20 20">
+                        <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"></path>
+                    </svg>
+                    <span>@apiErrorMessage</span>
+                </div>
+            }
+
+            <!-- Reason Selection -->
+            <div class="mb-3">
+                <label class="block text-xs font-semibold text-gray-700 mb-2">
+                    Select a reason for this report <span class="text-red-500">*</span>
+                </label>
+                <div class="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    @foreach (var reason in AvailableReasons)
+                    {
+                        var isSelected = string.Equals(selectedReason, reason, StringComparison.OrdinalIgnoreCase);
+                        <label class="flex items-center gap-3 p-2.5 rounded-xl border transition cursor-pointer text-xs @(isSelected ? "border-[#FF5500] bg-orange-50/50 text-gray-900 font-medium" : "border-gray-200 hover:border-gray-300 text-gray-700")">
+                            <input type="radio"
+                                   name="reportUserReason"
+                                   value="@reason"
+                                   checked="@isSelected"
+                                   @onchange="() => OnReasonSelected(reason)"
+                                   disabled="@isSubmitting"
+                                   class="w-4 h-4 text-[#FF5500] focus:ring-[#FF5500] border-gray-300 cursor-pointer" />
+                            <span>@reason</span>
+                        </label>
+                    }
+                </div>
+            </div>
+
+            <!-- Description / Additional Notes -->
+            <div class="mb-4">
+                <label class="block text-xs font-semibold text-gray-700 mb-1.5">
+                    @(IsOtherSelected ? "Please describe the issue in detail *" : "Additional explanation (Optional)")
+                </label>
+                <textarea @bind="descriptionText"
+                          @bind:event="oninput"
+                          disabled="@isSubmitting"
+                          maxlength="500"
+                          rows="3"
+                          placeholder="@(IsOtherSelected ? "Provide specific details regarding the violation..." : "Include any additional context or details for moderators...")"
+                          class="w-full text-xs p-3 rounded-xl border @(!string.IsNullOrWhiteSpace(validationError) ? "border-red-400 focus:border-red-500" : "border-gray-200 focus:border-[#FF5500]") focus:outline-hidden transition resize-none"></textarea>
+                <div class="flex items-center justify-between text-[11px] text-gray-400 mt-1">
+                    @if (!string.IsNullOrWhiteSpace(validationError))
+                    {
+                        <span class="text-red-500 font-medium">@validationError</span>
+                    }
+                    else
+                    {
+                        <span></span>
+                    }
+                    <span>@(descriptionText?.Length ?? 0)/500</span>
+                </div>
+            </div>
+
+            <!-- Upload Evidence Images (từ máy) -->
+            <div class="mb-4">
+                <label class="block text-xs font-semibold text-gray-700 mb-1.5">
+                    Attach photos (optional, max 5)
+                </label>
+                <InputFile OnChange="HandleReportImageSelected" multiple accept="image/*"
+                           class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 cursor-pointer" />
+                @if (isUploadingReportImages)
+                {
+                    <p class="text-xs text-gray-500 mt-1 flex items-center gap-1">
+                        <span class="w-3 h-3 border-2 border-orange-500 border-t-transparent rounded-full animate-spin"></span>
+                        Uploading images...
+                    </p>
+                }
+                @if (!string.IsNullOrEmpty(reportImageUploadError))
+                {
+                    <p class="text-xs text-red-600 mt-1">@reportImageUploadError</p>
+                }
+                @if (reportImageUrls.Count > 0)
+                {
+                    <p class="text-xs text-gray-500 mt-1">@reportImageUrls.Count image(s) attached.</p>
+                }
+
+                <!-- Hiển thị ảnh đã chọn -->
+                @if (reportImageUrls.Count > 0)
+                {
+                    <div class="flex flex-wrap gap-2 mt-2">
+                        @foreach (var url in reportImageUrls)
+                        {
+                            <div class="relative w-16 h-16 rounded-lg overflow-hidden border border-gray-200 group">
+                                <img src="@url" class="w-full h-full object-cover" alt="evidence photo" />
+                                <button type="button" @onclick="() => RemoveReportImage(url)"
+                                        class="absolute top-0.5 right-0.5 bg-black/60 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs opacity-0 group-hover:opacity-100 transition cursor-pointer">✕</button>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Modal Actions -->
+            <div class="flex items-center justify-end gap-3 pt-2 border-t border-gray-100">
+                <button type="button" @onclick="CloseModal" disabled="@isSubmitting"
+                        class="px-4 py-2 text-xs font-bold uppercase tracking-wider text-gray-600 hover:bg-gray-100 rounded-xl transition disabled:opacity-50 cursor-pointer">
+                    Cancel
+                </button>
+                <button type="button" @onclick="ConfirmReportUserAsync" disabled="@IsSubmitDisabled"
+                        class="px-5 py-2 text-xs font-bold uppercase tracking-wider text-white bg-[#FF5500] hover:bg-[#e04b00] rounded-xl shadow-xs hover:shadow transition disabled:opacity-50 flex items-center gap-2 cursor-pointer">
+                    @if (isSubmitting)
+                    {
+                        <span class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                        <span>Submitting...</span>
+                    }
+                    else
+                    {
+                        <span>Submit Report</span>
+                    }
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public bool IsVisible { get; set; }
+
+    [Parameter]
+    public Guid? ReportedUserId { get; set; }
+
+    [Parameter]
+    public string? ReportedUserName { get; set; }
+
+    [Parameter]
+    public bool IsCoach { get; set; }
+
+    [Parameter]
+    public string? PackageContext { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public EventCallback<Guid> OnReportSubmitted { get; set; }
+
+    private static readonly string[] CoachReasons = new[]
+    {
+        "Coach inactivity / Did not deliver workout or meal plan",
+        "Unprofessional conduct or rude behavior",
+        "Misleading package content or false promises",
+        "Scam or fraudulent behavior",
+        "Harassment or inappropriate conduct",
+        "Other"
+    };
+
+    private static readonly string[] UserReasons = new[]
+    {
+        "Harassment or bullying",
+        "Spam or advertising",
+        "Hate speech or abusive language",
+        "Inappropriate profile or impersonation",
+        "Scam or fraud",
+        "Other"
+    };
+
+    private IEnumerable<string> AvailableReasons => IsCoach ? CoachReasons : UserReasons;
+
+    private string? selectedReason;
+    private string descriptionText = string.Empty;
+    private string? validationError;
+    private string? apiErrorMessage;
+    private bool isSubmitting = false;
+
+    // Image upload state
+    private List<string> reportImageUrls = new();
+    private bool isUploadingReportImages = false;
+    private string? reportImageUploadError;
+
+    private bool IsOtherSelected => string.Equals(selectedReason, "Other", StringComparison.OrdinalIgnoreCase);
+
+    private bool IsSubmitDisabled =>
+        isSubmitting ||
+        isUploadingReportImages ||
+        string.IsNullOrWhiteSpace(selectedReason) ||
+        (IsOtherSelected && string.IsNullOrWhiteSpace(descriptionText));
+
+    protected override void OnParametersSet()
+    {
+        if (!IsVisible)
+        {
+            ResetState();
+        }
+    }
+
+    private void OnReasonSelected(string reason)
+    {
+        selectedReason = reason;
+        validationError = null;
+        apiErrorMessage = null;
+    }
+
+    private void ResetState()
+    {
+        selectedReason = null;
+        descriptionText = string.Empty;
+        validationError = null;
+        apiErrorMessage = null;
+        isSubmitting = false;
+        reportImageUrls = new();
+        isUploadingReportImages = false;
+        reportImageUploadError = null;
+    }
+
+    private async Task CloseModal()
+    {
+        if (isSubmitting) return;
+        ResetState();
+        if (OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task HandleReportImageSelected(InputFileChangeEventArgs e)
+    {
+        reportImageUploadError = null;
+        if (e.FileCount + reportImageUrls.Count > 5)
+        {
+            reportImageUploadError = "Maximum 5 images per report.";
+            return;
+        }
+
+        var files = e.GetMultipleFiles(5).ToArray();
+        if (files.Length == 0) return;
+
+        isUploadingReportImages = true;
+        try
+        {
+            var uploaded = await ReportService.UploadReportImagesAsync(files);
+            if (uploaded.Success && uploaded.Data != null && uploaded.Data.Count > 0)
+            {
+                reportImageUrls.AddRange(uploaded.Data);
+                if (reportImageUrls.Count > 5)
+                    reportImageUrls = reportImageUrls.Take(5).ToList();
+            }
+            else
+            {
+                reportImageUploadError = uploaded.Message ?? "Tải ảnh thất bại.";
+            }
+        }
+        catch (Exception ex)
+        {
+            reportImageUploadError = $"Lỗi tải ảnh: {ex.Message}";
+        }
+        finally
+        {
+            isUploadingReportImages = false;
+        }
+    }
+
+    private void RemoveReportImage(string url)
+    {
+        reportImageUrls.Remove(url);
+    }
+
+    private async Task ConfirmReportUserAsync()
+    {
+        if (!ReportedUserId.HasValue || isSubmitting) return;
+
+        validationError = null;
+        apiErrorMessage = null;
+
+        if (string.IsNullOrWhiteSpace(selectedReason))
+        {
+            validationError = "Please select a reason for reporting.";
+            return;
+        }
+
+        string finalReason;
+        if (IsOtherSelected)
+        {
+            if (string.IsNullOrWhiteSpace(descriptionText))
+            {
+                validationError = "Please describe the reason for reporting.";
+                return;
+            }
+            finalReason = descriptionText.Trim();
+        }
+        else
+        {
+            finalReason = selectedReason.Trim();
+        }
+
+        if (finalReason.Length > 500)
+        {
+            validationError = "Reason cannot exceed 500 characters.";
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(descriptionText) && descriptionText.Trim().Length > 500)
+        {
+            validationError = "Description cannot exceed 500 characters.";
+            return;
+        }
+
+        isSubmitting = true;
+
+        try
+        {
+            var targetUserId = ReportedUserId.Value;
+            var request = new CreateUserReportRequest
+            {
+                ReportedUserId = targetUserId,
+                Reason = finalReason,
+                Description = string.IsNullOrWhiteSpace(descriptionText) ? null : descriptionText.Trim(),
+                Type = IsCoach ? "COACH" : "USER",
+                MediaUrls = reportImageUrls.Count > 0 ? reportImageUrls.Take(5).ToList() : null
+            };
+
+            var res = await ReportService.ReportUserAsync(request);
+
+            if (res.Success)
+            {
+                isSubmitting = false;
+                ResetState();
+                if (OnReportSubmitted.HasDelegate)
+                {
+                    await OnReportSubmitted.InvokeAsync(targetUserId);
+                }
+            }
+            else
+            {
+                apiErrorMessage = res.Message ?? "Unable to submit report. Please try again.";
+            }
+        }
+        catch (Exception ex)
+        {
+            apiErrorMessage = "Unable to submit report: " + ex.Message;
+        }
+        finally
+        {
+            isSubmitting = false;
+        }
+    }
+}

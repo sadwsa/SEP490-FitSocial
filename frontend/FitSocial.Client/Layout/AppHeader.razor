@@ -1,0 +1,1121 @@
+@namespace FitSocial.Client.Layout
+@inject IAuthService AuthService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@inject ICartService CartService
+@inject INotificationService NotificationService
+@inject IChatHubClient ChatHubClient
+@inject INotificationHubClient NotificationHubClient
+@using System.Security.Claims
+@using FitSocial.Client.Models.Auth
+@using FitSocial.Client.Services.Notifications
+@using FitSocial.Client.Services.Realtime
+@using FitSocial.Client.Models.Notifications
+@implements IAsyncDisposable
+
+<header class="sticky top-0 z-50 bg-white shadow-sm h-16 flex items-center justify-between px-4 lg:px-10 @Class"
+        style="display: flex !important; flex-direction: row !important; align-items: center !important; justify-content: space-between !important;">
+    
+    <!-- Left Section: Brand Logo & Search -->
+    <div class="flex items-center gap-2 sm:gap-3 flex-1 max-w-xl min-w-0">
+        <!-- Nut mo menu (chi hien tren mobile/tablet) -->
+        @if (ShowMenuButton)
+        {
+            <button type="button" @onclick="HandleToggleMenu" title="Menu"
+                    class="lg:hidden p-2 -ml-1 text-gray-600 hover:text-[#FF5500] hover:bg-orange-50 rounded-lg transition flex-shrink-0 cursor-pointer">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
+                </svg>
+            </button>
+        }
+
+        <!-- Brand Logo -->
+        <a href="home" @onclick="HandleLogoClick" @onclick:preventDefault="true"
+           class="flex-shrink-0 flex items-center hover:opacity-95 transition cursor-pointer" title="FitConnect Home">
+            <img src="img/fitconnect-logo.png" alt="FitConnect"
+                 class="h-11 w-11 object-cover rounded-xl shadow-sm hover:scale-105 transition-transform duration-200" />
+        </a>
+
+        @if (ShowSearch)
+        {
+            <div class="hidden md:flex items-center gap-2 flex-1 max-w-lg">
+                <div class="relative flex-1">
+                    <input type="text" placeholder="@SearchPlaceholder" value="@SearchTerm"
+                           @oninput="HandleInput" @onkeyup="HandleKeyUp"
+                           class="w-full bg-gray-100 rounded-full py-2 pl-4 pr-10 focus:outline-none focus:ring-2 focus:ring-[#FF5500] text-sm transition" />
+                    @if (!string.IsNullOrWhiteSpace(SearchTerm))
+                    {
+                        <div class="absolute right-2.5 top-2 flex items-center">
+                            <button type="button" class="text-gray-400 hover:text-gray-600 p-0.5 rounded-full transition cursor-pointer"
+                                    @onclick="HandleClear" title="Clear search text">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                          d="M6 18L18 6M6 6l12 12"></path>
+                                </svg>
+                            </button>
+                        </div>
+                    }
+                </div>
+
+                <!-- Nút Search rõ ràng bên cạnh ô input -->
+                <button type="button" @onclick="HandleSearch"
+                        class="h-9 px-3.5 bg-gradient-to-r from-[#FF8C00] to-[#FF5500] hover:opacity-95 text-white rounded-full text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-xs flex-shrink-0"
+                        title="Search">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+                              d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                    </svg>
+                    <span>Search</span>
+                </button>
+
+                @if (SearchExtra != null)
+                {
+                    <div class="flex-shrink-0">
+                        @SearchExtra
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    <!-- Center Section (Optional for custom elements) -->
+    @if (CenterContent != null)
+    {
+        <div class="flex items-center justify-center">
+            @CenterContent
+        </div>
+    }
+
+    <!-- Right Section: Quick Actions & Profile Menu -->
+    <div class="flex items-center justify-end gap-3 md:gap-4 flex-shrink-0">
+        @if (RightContent != null)
+        {
+            @RightContent
+        }
+        else
+        {
+
+            <!-- Wallet History -->
+            <a href="/wallet/history" class="relative p-2 text-gray-600 hover:bg-orange-50 hover:text-[#FF5500] rounded-full transition block" title="Wallet History">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"></path>
+                </svg>
+            </a>
+
+            <!-- Shopping Cart -->
+            <a href="cart" class="relative p-2 text-gray-600 hover:bg-orange-50 rounded-full transition block" title="Shopping Cart">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                          d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 100 4 2 2 0 000-4z">
+                    </path>
+                </svg>
+                @if (EffectiveCartCount > 0)
+                {
+                    <span class="absolute top-1 right-1 bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white text-xs font-bold w-4 h-4 flex items-center justify-center rounded-full">
+                        @EffectiveCartCount
+                    </span>
+                }
+            </a>
+
+            <!-- Messages Notification Dropdown -->
+            <div class="relative">
+                <button type="button"
+                        @onclick="ToggleMessageMenu"
+                        class="relative p-2 text-gray-600 hover:bg-orange-50 rounded-full transition block cursor-pointer @(showMessageMenu ? "bg-orange-50 text-[#FF5500]" : "")"
+                        title="Messages">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                              d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z">
+                        </path>
+                    </svg>
+                    @if (EffectiveMessageCount > 0)
+                    {
+                        <span class="absolute top-1 right-1 bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white text-[10px] font-bold min-w-4 h-4 px-1 flex items-center justify-center rounded-full shadow-xs">
+                            @(EffectiveMessageCount > 99 ? "99+" : EffectiveMessageCount)
+                        </span>
+                    }
+                </button>
+
+                @if (showMessageMenu)
+                {
+                    <div class="fixed inset-0 z-40" @onclick="CloseMessageMenu"></div>
+                    <div class="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-100 py-3 z-50 animate-in fade-in slide-in-from-top-2">
+                        <!-- Dropdown Header -->
+                        <div class="px-4 pb-2.5 border-b border-gray-100 flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <span class="font-bold text-gray-900 text-base">Messages</span>
+                                @if (EffectiveMessageCount > 0)
+                                {
+                                    <span class="bg-orange-100 text-[#FF5500] text-xs font-semibold px-2 py-0.5 rounded-full">
+                                        @EffectiveMessageCount new
+                                    </span>
+                                }
+                            </div>
+                            @if (EffectiveMessageCount > 0)
+                            {
+                                <button type="button" @onclick="HandleMarkAllMessagesRead"
+                                        class="text-xs text-[#FF5500] hover:text-[#e04c00] font-medium transition cursor-pointer">
+                                    Mark all as read
+                                </button>
+                            }
+                        </div>
+
+                        <!-- Dropdown Message List -->
+                        <div class="max-h-80 overflow-y-auto divide-y divide-gray-50">
+                            @if (_isLoadingMessages)
+                            {
+                                <div class="py-8 text-center text-gray-400 text-xs">
+                                    <div class="w-5 h-5 border-2 border-[#FF5500] border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
+                                    Loading messages...
+                                </div>
+                            }
+                            else if (_messageNotifications == null || !_messageNotifications.Any())
+                            {
+                                <div class="py-8 text-center text-gray-400">
+                                    <div class="w-12 h-12 rounded-full bg-orange-50 text-orange-400 flex items-center justify-center mx-auto mb-2">
+                                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"></path>
+                                        </svg>
+                                    </div>
+                                    <p class="text-xs font-medium text-gray-600 mb-0.5">No new messages</p>
+                                    <p class="text-[11px] text-gray-400">Your new messages will appear here</p>
+                                </div>
+                            }
+                            else
+                            {
+                                @foreach (var item in _messageNotifications)
+                                {
+                                    <div @onclick="() => HandleMessageNotificationClick(item)"
+                                         class="flex items-center gap-3 px-4 py-3 hover:bg-orange-50/50 cursor-pointer transition @(!item.IsRead ? "bg-orange-50/30" : "")">
+                                        <!-- Avatar -->
+                                        <div class="relative flex-shrink-0">
+                                            @if (!string.IsNullOrEmpty(item.SenderAvatar))
+                                            {
+                                                <img src="@item.SenderAvatar" alt="@item.SenderName" class="w-10 h-10 rounded-full object-cover" />
+                                            }
+                                            else
+                                            {
+                                                <div class="w-10 h-10 rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                                                    @GetInitials(item.SenderName)
+                                                </div>
+                                            }
+                                            @if (!item.IsRead)
+                                            {
+                                                <span class="absolute bottom-0 right-0 w-2.5 h-2.5 bg-[#FF5500] border-2 border-white rounded-full"></span>
+                                            }
+                                        </div>
+                                        <!-- Content -->
+                                        <div class="flex-1 min-w-0">
+                                            <div class="flex items-center justify-between gap-1 mb-0.5">
+                                                <p class="text-xs font-semibold text-gray-900 truncate">@(item.SenderName ?? "FitConnect User")</p>
+                                                <span class="text-[10px] text-gray-400 flex-shrink-0">@FormatNotificationTime(item.CreatedAt)</span>
+                                            </div>
+                                            <p class="text-xs text-gray-500 truncate @(!item.IsRead ? "font-semibold text-gray-800" : "")">
+                                                @(item.MessagePreview ?? "Sent a new message...")
+                                            </p>
+                                        </div>
+                                    </div>
+                                }
+                            }
+                        </div>
+
+                        <!-- Dropdown Footer -->
+                        <div class="pt-2 px-3 border-t border-gray-100 text-center">
+                            <a href="messages" @onclick="CloseMessageMenu"
+                               class="inline-flex items-center justify-center gap-1.5 w-full py-2 bg-gray-50 hover:bg-orange-50 text-[#FF5500] rounded-xl text-xs font-semibold transition">
+                                <span>See all in Messages</span>
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                                </svg>
+                            </a>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <!-- Notifications Dropdown (Available to Trainee and Coach only) -->
+            <AuthorizeView Roles="TRAINEE,COACH">
+                <Authorized>
+                    <div class="relative">
+                        <button type="button"
+                                @onclick="ToggleNotificationMenu"
+                                class="relative p-2 text-gray-600 hover:bg-orange-50 rounded-full transition block cursor-pointer @(showNotificationMenu ? "bg-orange-50 text-[#FF5500]" : "")"
+                                title="Notifications">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                      d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9">
+                                </path>
+                            </svg>
+                            @if (EffectiveNotificationCount > 0)
+                            {
+                                <span class="absolute top-1 right-1 bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white text-[10px] font-bold min-w-4 h-4 px-1 flex items-center justify-center rounded-full shadow-xs">
+                                    @(EffectiveNotificationCount > 99 ? "99+" : EffectiveNotificationCount)
+                                </span>
+                            }
+                        </button>
+
+                        @if (showNotificationMenu)
+                        {
+                            <div class="fixed inset-0 z-40" @onclick="CloseNotificationMenu"></div>
+                            <div class="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-100 py-3 z-50 animate-in fade-in slide-in-from-top-2">
+                                <!-- Dropdown Header -->
+                                <div class="px-4 pb-2.5 border-b border-gray-100 flex items-center justify-between">
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-bold text-gray-900 text-base">Notifications</span>
+                                        @if (EffectiveNotificationCount > 0)
+                                        {
+                                            <span class="bg-orange-100 text-[#FF5500] text-xs font-semibold px-2 py-0.5 rounded-full">
+                                                @EffectiveNotificationCount new
+                                            </span>
+                                        }
+                                    </div>
+                                    @if (EffectiveNotificationCount > 0)
+                                    {
+                                        <button type="button" @onclick="HandleMarkAllAppNotificationsRead"
+                                                class="text-xs text-[#FF5500] hover:text-[#e04c00] font-medium transition cursor-pointer">
+                                            Mark all as read
+                                        </button>
+                                    }
+                                </div>
+
+                                <!-- Dropdown Notification List -->
+                                <div class="max-h-80 overflow-y-auto divide-y divide-gray-50">
+                                    @if (_isLoadingNotifications)
+                                    {
+                                        <div class="py-8 text-center text-gray-400 text-xs">
+                                            <div class="w-5 h-5 border-2 border-[#FF5500] border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
+                                            Loading notifications...
+                                        </div>
+                                    }
+                                    else if (_appNotifications == null || !_appNotifications.Any())
+                                    {
+                                        <div class="py-8 text-center text-gray-400">
+                                            <div class="w-12 h-12 rounded-full bg-orange-50 text-orange-400 flex items-center justify-center mx-auto mb-2">
+                                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                          d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9">
+                                                    </path>
+                                                </svg>
+                                            </div>
+                                            <p class="text-xs font-medium text-gray-600 mb-0.5">No notifications yet</p>
+                                            <p class="text-[11px] text-gray-400">Your notifications will appear here</p>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var item in _appNotifications)
+                                        {
+                                            <div @onclick="() => HandleAppNotificationClick(item)"
+                                                 class="flex items-start gap-3 px-4 py-3 hover:bg-orange-50/50 cursor-pointer transition @(!item.IsRead ? "bg-orange-50/30" : "")">
+                                                <!-- Icon / Avatar -->
+                                                <div class="relative flex-shrink-0 mt-0.5">
+                                                    @if (!string.IsNullOrEmpty(item.SenderAvatar))
+                                                    {
+                                                        <img src="@item.SenderAvatar" alt="@item.SenderName" class="w-9 h-9 rounded-full object-cover border border-gray-100" />
+                                                    }
+                                                    else
+                                                    {
+                                                        <div class="w-9 h-9 rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                                      d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9">
+                                                                </path>
+                                                            </svg>
+                                                        </div>
+                                                    }
+                                                    @if (!item.IsRead)
+                                                    {
+                                                        <span class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-[#FF5500] border-2 border-white rounded-full"></span>
+                                                    }
+                                                </div>
+                                                <!-- Content -->
+                                                <div class="flex-1 min-w-0">
+                                                    <div class="flex items-center justify-between gap-1 mb-0.5">
+                                                        <span class="text-xs font-semibold text-gray-900 truncate">
+                                                            @(item.SenderName ?? FormatAppNotificationType(item.Type))
+                                                        </span>
+                                                        <span class="text-[10px] text-gray-400 flex-shrink-0">@FormatNotificationTime(item.CreatedAt)</span>
+                                                    </div>
+                                                    <p class="text-xs text-gray-500 line-clamp-2 @(!item.IsRead ? "font-semibold text-gray-800" : "")">
+                                                        @(item.MessagePreview ?? "Notification details")
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        }
+                                    }
+                                </div>
+
+                                <!-- Dropdown Footer -->
+                                <div class="pt-2 px-3 border-t border-gray-100 text-center">
+                                    <a href="notifications" @onclick="CloseNotificationMenu"
+                                       class="inline-flex items-center justify-center gap-1.5 w-full py-2 bg-gray-50 hover:bg-orange-50 text-[#FF5500] rounded-xl text-xs font-semibold transition">
+                                        <span>See all in Notifications</span>
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                                        </svg>
+                                    </a>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </Authorized>
+            </AuthorizeView>
+        }
+
+        <!-- Profile Avatar & Dropdown -->
+        <div class="relative">
+            <button @onclick="ToggleProfileMenu"
+                    class="ml-2 w-9 h-9 rounded-full focus:outline-none focus:ring-2 focus:ring-[#FF5500] cursor-pointer shadow-sm hover:opacity-90 transition relative flex items-center justify-center overflow-hidden"
+                    title="@EffectiveUserName">
+                @if (AvatarHelper.HasValidAvatarUrl(EffectiveUserAvatarUrl))
+                {
+                    <img src="@EffectiveUserAvatarUrl" alt="@EffectiveUserName"
+                         class="w-full h-full rounded-full object-cover border border-gray-200"
+                         referrerpolicy="no-referrer" loading="lazy"
+                         onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+                    <div class="w-full h-full rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white items-center justify-center font-bold text-xs"
+                         style="display: none;">
+                        @EffectiveUserInitials
+                    </div>
+                }
+                else
+                {
+                    <div class="w-full h-full rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-xs">
+                        @EffectiveUserInitials
+                    </div>
+                }
+            </button>
+
+            @if (showProfileMenu)
+            {
+                <div class="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-gray-100 py-2 z-50 animate-in fade-in">
+                    <div class="px-4 py-2 border-b border-gray-100 flex items-center gap-3">
+                        @if (AvatarHelper.HasValidAvatarUrl(EffectiveUserAvatarUrl))
+                        {
+                            <img src="@EffectiveUserAvatarUrl" alt="@EffectiveUserName"
+                                 class="w-9 h-9 rounded-full object-cover border border-gray-100 flex-shrink-0"
+                                 referrerpolicy="no-referrer" loading="lazy"
+                                 onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+                            <div class="w-9 h-9 rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white items-center justify-center font-bold text-xs flex-shrink-0"
+                                 style="display: none;">
+                                @EffectiveUserInitials
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="w-9 h-9 rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-xs flex-shrink-0">
+                                @EffectiveUserInitials
+                            </div>
+                        }
+                        <div class="min-w-0 flex-1">
+                            <p class="text-sm font-semibold text-gray-900 truncate">@EffectiveUserName</p>
+                            <p class="text-xs text-[#FF5500] font-medium uppercase tracking-wider mt-0.5">@EffectiveUserRole</p>
+                        </div>
+                    </div>
+
+                    <a href="/profile" @onclick="CloseProfileMenu"
+                       class="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-orange-50 hover:text-[#FF5500] transition">
+                        <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                  d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
+                        </svg>
+                        My Profile
+                    </a>
+                    @if (string.Equals(EffectiveUserRole, "Coach", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <a href="/coach-renewal" @onclick="CloseProfileMenu"
+                           class="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-orange-50 hover:text-[#FF5500] transition">
+                            <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            Coach Subscription
+                        </a>
+                    }
+                    <a href="/training-packages/purchased" @onclick="CloseProfileMenu"
+                       class="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-orange-50 hover:text-[#FF5500] transition">
+                        <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"></path>
+                        </svg>
+                        Purchased Packages
+                    </a>
+
+                    <a href="/change-password" @onclick="CloseProfileMenu"
+                       class="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-orange-50 hover:text-[#FF5500] transition">
+                        <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                  d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z">
+                            </path>
+                        </svg>
+                        Change Password
+                    </a>
+                    @if (string.Equals(EffectiveUserRole, "Coach", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(EffectiveUserRole, "Trainee", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <a href="/coach/payout-account" @onclick="CloseProfileMenu"
+                           class="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-orange-50 hover:text-[#FF5500] transition">
+                            <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"></path>
+                            </svg>
+                            Payout Account
+                        </a>
+                    }
+                    @if (string.Equals(EffectiveUserRole, "Coach", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <a href="/wallet/history?type=PAYOUT" @onclick="CloseProfileMenu"
+                           class="flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-orange-50 hover:text-[#FF5500] transition">
+                            <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            Payout History
+                        </a>
+                    }
+
+                    <hr class="my-1 border-gray-100" />
+
+                    <button @onclick="HandleLogoutClick"
+                            class="w-full flex items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50 transition text-left cursor-pointer">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                  d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1">
+                            </path>
+                        </svg>
+                        Log Out
+                    </button>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Real-time Message Notification Floating Toast Banner -->
+    @if (_activeToast != null)
+    {
+        <div class="fixed top-20 right-4 sm:right-8 z-[100] max-w-sm w-full bg-white rounded-2xl shadow-xl border border-orange-100 p-4 animate-in fade-in slide-in-from-top-4 cursor-pointer hover:shadow-2xl transition"
+             @onclick="() => HandleToastClick(_activeToast)">
+            <div class="flex items-start gap-3">
+                <div class="relative flex-shrink-0">
+                    @if (!string.IsNullOrEmpty(_activeToast.SenderAvatar))
+                    {
+                        <img src="@_activeToast.SenderAvatar" alt="@_activeToast.SenderName" class="w-10 h-10 rounded-full object-cover" />
+                    }
+                    else
+                    {
+                        <div class="w-10 h-10 rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                            @GetInitials(_activeToast.SenderName)
+                        </div>
+                    }
+                    <span class="absolute bottom-0 right-0 w-2.5 h-2.5 bg-[#FF5500] border-2 border-white rounded-full"></span>
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center justify-between">
+                        <p class="text-xs font-bold text-gray-900 truncate">@(_activeToast.SenderName ?? "FitConnect User")</p>
+                        <span class="text-[10px] text-gray-400">Just now</span>
+                    </div>
+                    <p class="text-xs text-gray-600 line-clamp-2 mt-0.5">
+                        @(_activeToast.MessagePreview ?? "Sent you a new message.")
+                    </p>
+                </div>
+                <button type="button" class="text-gray-400 hover:text-gray-600 p-1 rounded-full cursor-pointer"
+                        @onclick:stopPropagation="true" @onclick="DismissToast" title="Close">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    }
+</header>
+
+@code {
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public bool ShowMenuButton { get; set; }
+    [Parameter] public EventCallback OnToggleMenu { get; set; }
+    [Parameter] public bool ShowSearch { get; set; } = true;
+    [Parameter] public string SearchPlaceholder { get; set; } = "Search posts...";
+    [Parameter] public string SearchTerm { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> SearchTermChanged { get; set; }
+    [Parameter] public EventCallback<ChangeEventArgs> OnSearchInput { get; set; }
+    [Parameter] public EventCallback<KeyboardEventArgs> OnSearchKeyUp { get; set; }
+    [Parameter] public EventCallback OnSearch { get; set; }
+    [Parameter] public EventCallback OnClearSearch { get; set; }
+
+    [Parameter] public string? UserName { get; set; }
+    [Parameter] public string? UserInitials { get; set; }
+    [Parameter] public string? UserRole { get; set; }
+    [Parameter] public string? UserAvatarUrl { get; set; }
+    [Parameter] public int? CartCount { get; set; }
+    [Parameter] public int? MessageCount { get; set; }
+    [Parameter] public int NotificationCount { get; set; } = 0;
+
+    [Parameter] public EventCallback OnLogout { get; set; }
+    [Parameter] public RenderFragment? CenterContent { get; set; }
+    [Parameter] public RenderFragment? RightContent { get; set; }
+    [Parameter] public RenderFragment? SearchExtra { get; set; }
+    [Parameter] public EventCallback OnLogoClick { get; set; }
+
+    private bool showProfileMenu = false;
+    private bool showMessageMenu = false;
+    private bool showNotificationMenu = false;
+    private bool _isLoadingMessages = false;
+    private bool _isLoadingNotifications = false;
+    private int _unreadMessageCount = 0;
+    private List<NotificationDto> _messageNotifications = new();
+    private List<NotificationDto> _appNotifications = new();
+    private NotificationDto? _activeToast = null;
+    private System.Threading.Timer? _toastTimer;
+
+    private string loadedUserName = "User";
+    private string loadedUserInitials = "U";
+    private string loadedUserRole = "Athlete";
+    private int dynamicCartCount = 0;
+    private int dynamicNotificationCount = 0;
+    private string? loadedUserAvatarUrl;
+
+    private int EffectiveCartCount => CartCount ?? dynamicCartCount;
+    private string EffectiveUserName => !string.IsNullOrWhiteSpace(UserName) ? UserName : loadedUserName;
+    private string EffectiveUserInitials => !string.IsNullOrWhiteSpace(UserInitials) ? UserInitials : loadedUserInitials;
+    private string EffectiveUserRole => !string.IsNullOrWhiteSpace(UserRole) ? UserRole : loadedUserRole;
+    private string? EffectiveUserAvatarUrl => !string.IsNullOrWhiteSpace(UserAvatarUrl) ? UserAvatarUrl : loadedUserAvatarUrl;
+    private int EffectiveMessageCount => MessageCount.HasValue ? MessageCount.Value : _unreadMessageCount;
+    private int EffectiveNotificationCount => NotificationCount > 0 ? NotificationCount : dynamicNotificationCount;
+
+    protected override void OnParametersSet()
+    {
+        StateHasChanged();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        CartService.OnCartChanged += HandleCartChanged;
+        AuthStateProvider.AuthenticationStateChanged += HandleAuthenticationStateChanged;
+
+        try
+        {
+            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+            var user = authState.User;
+            if (user.Identity?.IsAuthenticated == true)
+            {
+                // Tải thông tin user & avatar nếu chưa được truyền từ ngoài vào
+                if (string.IsNullOrWhiteSpace(UserName) || string.IsNullOrWhiteSpace(UserInitials) || string.IsNullOrWhiteSpace(UserAvatarUrl))
+                {
+                    await LoadCurrentUserAsync();
+                }
+
+                // Tự động tải số lượng giỏ hàng nếu chưa được truyền qua parameter
+                if (!CartCount.HasValue)
+                {
+                    await LoadCartCountAsync();
+                }
+
+                // Tải danh sách thông báo tin nhắn và kết nối SignalR Hubs
+                await LoadMessageNotificationsAsync();
+
+                NotificationService.OnConversationRead += HandleConversationReadLocally;
+                NotificationService.OnNotificationsChanged += HandleNotificationsChanged;
+                ChatHubClient.OnNotificationReceived += HandleRealtimeNotification;
+                await ChatHubClient.StartAsync();
+
+                NotificationHubClient.OnNotificationReceived += HandleRealtimeAppNotification;
+                await NotificationHubClient.StartAsync();
+            }
+        }
+        catch { }
+    }
+
+    private async Task LoadMessageNotificationsAsync()
+    {
+        _isLoadingMessages = true;
+        _isLoadingNotifications = true;
+        try
+        {
+            var response = await NotificationService.GetNotificationsAsync();
+            if (response.Success && response.Data != null)
+            {
+                // Chỉ hiển thị tin nhắn chat (NewMessage) trong dropdown Messages
+                _messageNotifications = response.Data
+                    .Where(n => string.Equals(n.Type, "NewMessage", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(n.Type, "NEW_MESSAGE", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                _unreadMessageCount = _messageNotifications.Count(n => !n.IsRead);
+
+                // Các thông báo hệ thống / ứng dụng (không phải tin nhắn chat) hiển thị trong dropdown Notifications
+                _appNotifications = response.Data
+                    .Where(n => !string.Equals(n.Type, "NewMessage", StringComparison.OrdinalIgnoreCase) &&
+                                !string.Equals(n.Type, "NEW_MESSAGE", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                dynamicNotificationCount = _appNotifications.Count(n => !n.IsRead);
+            }
+        }
+        catch { }
+        finally
+        {
+            _isLoadingMessages = false;
+            _isLoadingNotifications = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void ToggleMessageMenu()
+    {
+        showMessageMenu = !showMessageMenu;
+        if (showMessageMenu)
+        {
+            showProfileMenu = false;
+            showNotificationMenu = false;
+        }
+    }
+
+    private void CloseMessageMenu()
+    {
+        showMessageMenu = false;
+    }
+
+    private void ToggleNotificationMenu()
+    {
+        showNotificationMenu = !showNotificationMenu;
+        if (showNotificationMenu)
+        {
+            showMessageMenu = false;
+            showProfileMenu = false;
+        }
+    }
+
+    private void CloseNotificationMenu()
+    {
+        showNotificationMenu = false;
+    }
+
+    private async Task HandleAppNotificationClick(NotificationDto item)
+    {
+        CloseNotificationMenu();
+
+        if (!item.IsRead)
+        {
+            item.IsRead = true;
+            dynamicNotificationCount = Math.Max(0, dynamicNotificationCount - 1);
+            StateHasChanged();
+            await NotificationService.MarkAsReadAsync(item.NotificationId);
+        }
+
+        if (item.Type != null && item.Type.Contains("SCHEDULE"))
+        {
+            Navigation.NavigateTo("coach/trainee-orders");
+            return;
+        }
+
+        if (item.Type == "POST_COMMENT" || item.Type == "COMMENT_REPLY")
+        {
+            Navigation.NavigateTo("home");
+            return;
+        }
+
+        Navigation.NavigateTo("notifications");
+    }
+
+    private async Task HandleMarkAllAppNotificationsRead()
+    {
+        foreach (var n in _appNotifications)
+        {
+            n.IsRead = true;
+        }
+        dynamicNotificationCount = 0;
+        StateHasChanged();
+
+        await NotificationService.MarkAllAsReadAsync();
+    }
+
+    private string FormatAppNotificationType(string? type)
+    {
+        if (string.IsNullOrWhiteSpace(type)) return "Notification";
+        return type.Trim().ToUpperInvariant() switch
+        {
+            "WORKOUT_SCHEDULE_REMINDER" => "Workout Schedule Reminder",
+            "WORKOUT_SCHEDULE_URGENT" => "Urgent Workout Alert",
+            "MEAL_SCHEDULE_REMINDER" => "Meal Plan Reminder",
+            "REFUND_APPROVED" => "Refund Approved",
+            "REFUND_REJECTED" => "Refund Rejected",
+            "CERTIFICATE_APPROVED" => "Certificate Approved",
+            "CERTIFICATE_REJECTED" => "Certificate Rejected",
+            "POST_VIOLATION_DELETED" => "Post Removed",
+            "USER_WARNED" => "Account Warning",
+            "USER_LOCKED" => "Account Locked",
+            "REPORT_PROCESSED" => "Report Processed",
+            "POST_COMMENT" => "Post Comment",
+            "COMMENT_REPLY" => "Comment Reply",
+            _ => type.Replace("_", " ")
+        };
+    }
+
+    private async Task HandleMessageNotificationClick(NotificationDto item)
+    {
+        CloseMessageMenu();
+
+        if (!item.IsRead)
+        {
+            item.IsRead = true;
+            _unreadMessageCount = Math.Max(0, _unreadMessageCount - 1);
+            StateHasChanged();
+            await NotificationService.MarkAsReadAsync(item.NotificationId);
+        }
+
+        await LoadCartCountAsync();
+        Navigation.NavigateTo($"messages/{item.ConversationId}");
+    }
+
+    private async Task HandleMarkAllMessagesRead()
+    {
+        foreach (var n in _messageNotifications)
+        {
+            n.IsRead = true;
+        }
+        _unreadMessageCount = 0;
+        StateHasChanged();
+
+        await NotificationService.MarkAllAsReadAsync();
+    }
+
+
+    private async void HandleRealtimeNotification(NotificationDto notification)
+    {
+        await InvokeAsync(async () =>
+        {
+            var isChatMessage = string.Equals(notification.Type, "NewMessage", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(notification.Type, "NEW_MESSAGE", StringComparison.OrdinalIgnoreCase);
+
+            if (!isChatMessage)
+            {
+                // Thông báo ứng dụng thuộc về biểu tượng Notifications (chuông)
+                if (!_appNotifications.Any(n => n.NotificationId == notification.NotificationId))
+                {
+                    _appNotifications.Insert(0, notification);
+                    dynamicNotificationCount++;
+                }
+                _activeToast = notification;
+                ResetToastTimer();
+                StateHasChanged();
+                return;
+            }
+
+            var currentUri = Navigation.Uri;
+            bool isCurrentlyInConversation = currentUri.Contains(notification.ConversationId.ToString(), StringComparison.OrdinalIgnoreCase);
+
+            if (isCurrentlyInConversation)
+            {
+                await NotificationService.MarkAsReadAsync(notification.NotificationId);
+                return;
+            }
+
+            if (!_messageNotifications.Any(n => n.NotificationId == notification.NotificationId))
+            {
+                _messageNotifications.Insert(0, notification);
+                _unreadMessageCount++;
+            }
+
+            _activeToast = notification;
+            ResetToastTimer();
+
+            StateHasChanged();
+        });
+    }
+
+    private void HandleRealtimeAppNotification(string title, string message)
+    {
+        InvokeAsync(() =>
+        {
+            var notif = new NotificationDto
+            {
+                NotificationId = Guid.NewGuid(),
+                Type = title,
+                MessagePreview = message,
+                CreatedAt = DateTime.UtcNow,
+                IsRead = false
+            };
+            _appNotifications.Insert(0, notif);
+            dynamicNotificationCount++;
+            _activeToast = notif;
+            ResetToastTimer();
+            StateHasChanged();
+        });
+    }
+
+    private async void HandleNotificationsChanged()
+    {
+        await InvokeAsync(async () =>
+        {
+            await LoadMessageNotificationsAsync();
+        });
+    }
+
+    private async void HandleConversationReadLocally(Guid conversationId)
+    {
+        await InvokeAsync(async () =>
+        {
+            var matched = _messageNotifications
+                .Where(n => n.ConversationId == conversationId && !n.IsRead)
+                .ToList();
+
+            if (matched.Any())
+            {
+                foreach (var m in matched)
+                {
+                    m.IsRead = true;
+                }
+                _unreadMessageCount = _messageNotifications.Count(n => !n.IsRead);
+                StateHasChanged();
+            }
+
+            await LoadMessageNotificationsAsync();
+        });
+    }
+
+    private void ResetToastTimer()
+    {
+        _toastTimer?.Dispose();
+        _toastTimer = new System.Threading.Timer(_ =>
+        {
+            InvokeAsync(() =>
+            {
+                _activeToast = null;
+                StateHasChanged();
+            });
+        }, null, 5000, Timeout.Infinite);
+    }
+
+    private void DismissToast()
+    {
+        _activeToast = null;
+        _toastTimer?.Dispose();
+    }
+
+    private async Task HandleToastClick(NotificationDto toast)
+    {
+        DismissToast();
+        var isChatMessage = string.Equals(toast.Type, "NewMessage", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(toast.Type, "NEW_MESSAGE", StringComparison.OrdinalIgnoreCase);
+        if (isChatMessage)
+        {
+            await HandleMessageNotificationClick(toast);
+        }
+        else
+        {
+            await HandleAppNotificationClick(toast);
+        }
+    }
+
+    private string GetInitials(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "U";
+        var parts = name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1) return parts[0][0].ToString().ToUpper();
+        return (parts[0][0].ToString() + parts[^1][0].ToString()).ToUpper();
+    }
+
+    private async void HandleAuthenticationStateChanged(Task<AuthenticationState> stateTask)
+    {
+        try
+        {
+            var state = await stateTask;
+            if (state.User.Identity?.IsAuthenticated == true)
+            {
+                await LoadCurrentUserAsync();
+            }
+            else
+            {
+                loadedUserName = "User";
+                loadedUserInitials = "U";
+                loadedUserAvatarUrl = null;
+            }
+            StateHasChanged();
+        }
+        catch { }
+    }
+
+    private string FormatNotificationTime(DateTime? dt)
+    {
+        if (!dt.HasValue) return "";
+        var utcTime = dt.Value.Kind switch
+        {
+            DateTimeKind.Utc => dt.Value,
+            DateTimeKind.Local => dt.Value.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(dt.Value, DateTimeKind.Utc)
+        };
+        var span = DateTime.UtcNow - utcTime;
+        if (span.TotalMinutes < 1) return "Just now";
+        if (span.TotalMinutes < 60) return $"{(int)span.TotalMinutes}m ago";
+        if (span.TotalHours < 24) return $"{(int)span.TotalHours}h ago";
+        if (span.TotalDays < 7) return $"{(int)span.TotalDays}d ago";
+        return utcTime.ToLocalTime().ToString("dd/MM/yyyy");
+    }
+
+    private async Task LoadCurrentUserAsync()
+    {
+        try
+        {
+            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+            var user = authState.User;
+            if (user.Identity?.IsAuthenticated == true)
+            {
+                loadedUserName = user.Identity.Name ?? "Athlete";
+                var isCoach = user.IsInRole(AppRoles.Coach) ||
+                              user.IsInRole("COACH") ||
+                              string.Equals(user.FindFirst(ClaimTypes.Role)?.Value, AppRoles.Coach, StringComparison.OrdinalIgnoreCase);
+                loadedUserRole = isCoach ? "Coach" : "Trainee";
+                loadedUserInitials = AvatarHelper.GetInitials(loadedUserName);
+
+                var meResponse = await AuthService.GetCurrentUserAsync();
+                if (meResponse.Success && meResponse.Data != null)
+                {
+                    loadedUserAvatarUrl = meResponse.Data.AvatarUrl;
+                    if (!string.IsNullOrWhiteSpace(meResponse.Data.FullName))
+                    {
+                        loadedUserName = meResponse.Data.FullName;
+                        loadedUserInitials = AvatarHelper.GetInitials(loadedUserName);
+                    }
+                    StateHasChanged();
+                }
+            }
+        }
+        catch
+        {
+            loadedUserName = "User";
+            loadedUserInitials = "U";
+            loadedUserRole = "Athlete";
+        }
+        finally
+        {
+            StateHasChanged();
+        }
+    }
+
+    private void ToggleProfileMenu()
+    {
+        showProfileMenu = !showProfileMenu;
+        if (showProfileMenu)
+        {
+            showMessageMenu = false;
+            showNotificationMenu = false;
+        }
+    }
+
+    private void CloseProfileMenu()
+    {
+        showProfileMenu = false;
+    }
+
+    private async Task HandleInput(ChangeEventArgs e)
+    {
+        SearchTerm = e.Value?.ToString() ?? string.Empty;
+        if (SearchTermChanged.HasDelegate)
+        {
+            await SearchTermChanged.InvokeAsync(SearchTerm);
+        }
+
+        if (OnSearchInput.HasDelegate)
+        {
+            await OnSearchInput.InvokeAsync(e);
+        }
+    }
+
+    private async Task HandleKeyUp(KeyboardEventArgs e)
+    {
+        if (OnSearchKeyUp.HasDelegate)
+        {
+            await OnSearchKeyUp.InvokeAsync(e);
+        }
+        else if (e.Key == "Enter" && OnSearch.HasDelegate)
+        {
+            await OnSearch.InvokeAsync();
+        }
+    }
+
+    private async Task HandleSearch()
+    {
+        if (OnSearch.HasDelegate)
+        {
+            await OnSearch.InvokeAsync();
+        }
+    }
+
+    private async Task HandleClear()
+    {
+        SearchTerm = string.Empty;
+        if (SearchTermChanged.HasDelegate)
+        {
+            await SearchTermChanged.InvokeAsync(SearchTerm);
+        }
+
+        if (OnClearSearch.HasDelegate)
+        {
+            await OnClearSearch.InvokeAsync();
+        }
+    }
+
+    private async Task HandleLogoClick()
+    {
+        if (OnLogoClick.HasDelegate)
+        {
+            await OnLogoClick.InvokeAsync();
+        }
+        else
+        {
+            Navigation.NavigateTo("home");
+        }
+    }
+
+    private async Task HandleToggleMenu()
+    {
+        if (OnToggleMenu.HasDelegate)
+        {
+            await OnToggleMenu.InvokeAsync();
+        }
+    }
+
+    private async Task HandleLogoutClick()
+    {
+        showProfileMenu = false;
+        if (OnLogout.HasDelegate)
+        {
+            await OnLogout.InvokeAsync();
+        }
+        else
+        {
+            await AuthService.LogoutAsync();
+            Navigation.NavigateTo("login");
+        }
+    }
+
+    private async Task LoadCartCountAsync()
+    {
+        try
+        {
+            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+            if (authState.User.Identity?.IsAuthenticated == true)
+            {
+                var res = await CartService.GetCartCountAsync();
+                if (res.Success)
+                {
+                    dynamicCartCount = res.Data;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void HandleCartChanged()
+    {
+        _ = LoadCartCountAsync();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        AuthStateProvider.AuthenticationStateChanged -= HandleAuthenticationStateChanged;
+        CartService.OnCartChanged -= HandleCartChanged;
+        NotificationService.OnConversationRead -= HandleConversationReadLocally;
+        NotificationService.OnNotificationsChanged -= HandleNotificationsChanged;
+        ChatHubClient.OnNotificationReceived -= HandleRealtimeNotification;
+        NotificationHubClient.OnNotificationReceived -= HandleRealtimeAppNotification;
+        _toastTimer?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
+

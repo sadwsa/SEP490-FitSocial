@@ -1,0 +1,88 @@
+/* Thanh điều hướng dưới: ẩn hoàn toàn trên desktop/tablet */
+.app-shell-bottom-nav {
+    display: none;
+}
+
+@media (max-width: 767px) {
+    .app-shell-bottom-nav {
+        display: flex;
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 45;
+        align-items: center;
+        justify-content: space-around;
+        height: calc(64px + env(safe-area-inset-bottom, 0px));
+        padding: 5px 4px calc(5px + env(safe-area-inset-bottom, 0px));
+        background: rgba(255, 255, 255, 0.97);
+        border-top: 1px solid #e5e7eb;
+        box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.08);
+        backdrop-filter: blur(8px);
+    }
+
+    .app-shell-bottom-nav a {
+        position: relative;
+        flex: 1 1 0;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 4px 2px;
+        color: #6b7280;
+        text-decoration: none;
+        transition: transform 0.2s ease, color 0.2s ease;
+    }
+
+    .app-shell-bottom-nav .nav-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border-radius: 9999px;
+        transition: width 0.22s ease, height 0.22s ease, background 0.22s ease,
+                    color 0.22s ease, box-shadow 0.22s ease, margin-top 0.22s ease;
+    }
+
+    .app-shell-bottom-nav .nav-icon i {
+        font-size: 1.15rem;
+        line-height: 1;
+        transition: font-size 0.22s ease;
+    }
+
+    .app-shell-bottom-nav .nav-label {
+        display: block;
+        max-width: 100%;
+        font-size: 0.62rem;
+        line-height: 1.1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    /* Item đang chọn: icon được bọc trong một vòng tròn cam nổi lên */
+    .app-shell-bottom-nav a.active {
+        color: #ff5500;
+    }
+
+    .app-shell-bottom-nav a.active .nav-icon {
+        width: 46px;
+        height: 46px;
+        margin-top: -12px;
+        color: #fff;
+        background: linear-gradient(135deg, #ff8c00 0%, #ff5500 100%);
+        box-shadow: 0 6px 14px rgba(255, 85, 0, 0.35), 0 0 0 4px rgba(255, 85, 0, 0.12);
+    }
+
+    .app-shell-bottom-nav a.active .nav-icon i {
+        font-size: 1.45rem;
+    }
+
+    .app-shell-bottom-nav a.active .nav-label {
+        font-weight: 700;
+        color: #ff5500;
+    }
+}

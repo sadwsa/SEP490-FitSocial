@@ -2,18 +2,22 @@ using System.Security.Claims;
 using System.Text.Json;
 using Blazored.LocalStorage;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace FitSocial.Client.Services.Auth;
 
 public class CustomAuthenticationStateProvider : AuthenticationStateProvider
 {
-    private readonly ILocalStorageService _localStorage;
+    private readonly ITokenStorage _localStorage;
+    private readonly IServiceProvider _serviceProvider;
     private static readonly ClaimsPrincipal Anonymous = new(new ClaimsIdentity());
     private const string AuthTokenKey = "authToken";
+    private const string RefreshTokenKey = "refreshToken";
 
-    public CustomAuthenticationStateProvider(ILocalStorageService localStorage)
+    public CustomAuthenticationStateProvider(ITokenStorage localStorage, IServiceProvider serviceProvider)
     {
         _localStorage = localStorage;
+        _serviceProvider = serviceProvider;
     }
 
     public override async Task<AuthenticationState> GetAuthenticationStateAsync()
@@ -26,6 +30,20 @@ public class CustomAuthenticationStateProvider : AuthenticationStateProvider
                 return new AuthenticationState(Anonymous);
             }
 
+            if (IsTokenExpired(token, TimeSpan.FromSeconds(60)))
+            {
+                var authService = _serviceProvider.GetRequiredService<IAuthService>();
+                var refreshed = await authService.RefreshTokenAsync();
+                if (refreshed)
+                {
+                    token = await _localStorage.GetItemAsync<string>(AuthTokenKey);
+                }
+                if (string.IsNullOrWhiteSpace(token))
+                {
+                    return new AuthenticationState(Anonymous);
+                }
+            }
+
             var claims = ParseClaimsFromJwt(token);
             var identity = new ClaimsIdentity(claims, "jwt", ClaimTypes.Name, ClaimTypes.Role);
             var user = new ClaimsPrincipal(identity);
@@ -35,6 +53,26 @@ public class CustomAuthenticationStateProvider : AuthenticationStateProvider
         catch
         {
             return new AuthenticationState(Anonymous);
+        }
+    }
+
+    internal static bool IsTokenExpired(string jwt, TimeSpan skew)
+    {
+        try
+        {
+            var parts = jwt.Split('.');
+            if (parts.Length < 2) return true;
+            var payload = parts[1];
+            var bytes = DecodeBase64Url(payload);
+            using var doc = JsonDocument.Parse(bytes);
+            if (!doc.RootElement.TryGetProperty("exp", out var expEl)) return false;
+            var expSeconds = expEl.GetInt64();
+            var exp = DateTimeOffset.FromUnixTimeSeconds(expSeconds).UtcDateTime;
+            return exp - TimeSpan.FromMinutes(0) <= DateTime.UtcNow + skew;
+        }
+        catch
+        {
+            return true;
         }
     }
 
@@ -59,7 +97,7 @@ public class CustomAuthenticationStateProvider : AuthenticationStateProvider
         if (parts.Length < 2) return claims;
 
         var payload = parts[1];
-        var jsonBytes = ParseBase64WithoutPadding(payload);
+        var jsonBytes = DecodeBase64Url(payload);
         var keyValuePairs = JsonSerializer.Deserialize<Dictionary<string, object>>(jsonBytes);
 
         if (keyValuePairs == null) return claims;
@@ -68,7 +106,6 @@ public class CustomAuthenticationStateProvider : AuthenticationStateProvider
         {
             var key = kvp.Key;
 
-            // Chuẩn hóa role claim type để Blazor IsInRole và [Authorize(Roles="...")] hiểu đúng
             if (key.Equals("role", StringComparison.OrdinalIgnoreCase) || 
                 key.Equals("roles", StringComparison.OrdinalIgnoreCase) ||
                 key.Equals(ClaimTypes.Role, StringComparison.OrdinalIgnoreCase))
@@ -85,6 +122,12 @@ public class CustomAuthenticationStateProvider : AuthenticationStateProvider
                      key.Equals(ClaimTypes.Email, StringComparison.OrdinalIgnoreCase))
             {
                 key = ClaimTypes.Email;
+            }
+            else if (key.Equals("sub", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("nameid", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals(ClaimTypes.NameIdentifier, StringComparison.OrdinalIgnoreCase))
+            {
+                key = ClaimTypes.NameIdentifier;
             }
 
             if (kvp.Value is JsonElement element && element.ValueKind == JsonValueKind.Array)
@@ -103,13 +146,16 @@ public class CustomAuthenticationStateProvider : AuthenticationStateProvider
         return claims;
     }
 
-    private static byte[] ParseBase64WithoutPadding(string base64)
+    private static byte[] DecodeBase64Url(string base64Url)
     {
+        var base64 = base64Url.Replace('-', '+').Replace('_', '/');
+
         switch (base64.Length % 4)
         {
             case 2: base64 += "=="; break;
             case 3: base64 += "="; break;
         }
+
         return Convert.FromBase64String(base64);
     }
 }

@@ -1,0 +1,77 @@
+@namespace FitSocial.Client.Layout
+@inject NavigationManager Navigation
+@implements IDisposable
+
+@* Thanh điều hướng ngang dán đáy màn hình. Chỉ hiển thị ở mobile
+   (quy tắc media query nằm trong AppBottomNav.razor.css). *@
+<nav class="app-shell-bottom-nav" aria-label="Mobile navigation">
+    <a href="home" class="@GetItemClass("home")" title="News Feed">
+        <span class="nav-icon"><i class="bi bi-house-door-fill"></i></span>
+        <span class="nav-label">Feed</span>
+    </a>
+
+    <a href="packages" class="@GetItemClass("package-list")" title="Package List">
+        <span class="nav-icon"><i class="bi bi-box-seam"></i></span>
+        <span class="nav-label">Packages</span>
+    </a>
+
+    <AuthorizeView Roles="COACH">
+        <Authorized>
+            <a href="training-packages" class="@GetItemClass("my-packages")" title="My Packages">
+                <span class="nav-icon"><i class="bi bi-collection"></i></span>
+                <span class="nav-label">My Pkgs</span>
+            </a>
+        </Authorized>
+    </AuthorizeView>
+
+    <AuthorizeView Roles="TRAINEE,COACH">
+        <Authorized>
+            <a href="coaches" class="@GetItemClass("coaches")" title="Coaches List">
+                <span class="nav-icon"><i class="bi bi-people-fill"></i></span>
+                <span class="nav-label">Coaches</span>
+            </a>
+        </Authorized>
+    </AuthorizeView>
+
+    <AuthorizeView Roles="COACH">
+        <Authorized>
+            <a href="coach/dashboard" class="@GetItemClass("coach-dashboard")" title="Coach Dashboard">
+                <span class="nav-icon"><i class="bi bi-speedometer2"></i></span>
+                <span class="nav-label">Dashboard</span>
+            </a>
+
+            <a href="coach/trainee-orders" class="@GetItemClass("trainee-orders")" title="Trainee Orders">
+                <span class="nav-icon"><i class="bi bi-receipt"></i></span>
+                <span class="nav-label">Orders</span>
+            </a>
+        </Authorized>
+    </AuthorizeView>
+
+    <AuthorizeView Roles="ADMIN,STAFF">
+        <Authorized>
+            <a href="reports" class="@GetItemClass("reports")" title="Reports">
+                <span class="nav-icon"><i class="bi bi-bar-chart-line-fill"></i></span>
+                <span class="nav-label">Reports</span>
+            </a>
+        </Authorized>
+    </AuthorizeView>
+</nav>
+
+@code {
+    protected override void OnInitialized()
+    {
+        // Cập nhật item active ngay khi URL đổi, kể cả khi Blazor giữ nguyên layout.
+        Navigation.LocationChanged += HandleLocationChanged;
+    }
+
+    public void Dispose() => Navigation.LocationChanged -= HandleLocationChanged;
+
+    private void HandleLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    private bool IsActive(string name) => NavItemHelper.IsActive(name, Navigation);
+
+    private string GetItemClass(string name) => IsActive(name) ? "active" : string.Empty;
+}

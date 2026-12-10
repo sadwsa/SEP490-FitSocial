@@ -1,0 +1,1635 @@
+@page "/messages"
+@page "/messages/{conversationId:guid}"
+@attribute [Authorize]
+@inject IConversationService ConversationService
+@inject IChatHubClient ChatHubClient
+@inject INotificationService NotificationService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@inject IAuthService AuthService
+@inject IJSRuntime JSRuntime
+@inject FitSocial.Client.Services.Files.IFileUploadService FileUploadService
+@inject AppShellContext Shell
+@using System.IO
+@using System.Security.Claims
+@using FitSocial.Client.Layout
+@using FitSocial.Client.Models.Conversations
+@using FitSocial.Client.Models.Posts
+@using FitSocial.Client.Models.Auth
+@using FitSocial.Client.Services.Files
+@using FitSocial.Client.Services.Notifications
+@implements IAsyncDisposable
+
+<PageTitle>Messages - FitConnect</PageTitle>
+
+<style>
+    html, body {
+        overflow: hidden !important;
+        height: 100% !important;
+    }
+    .app-shell-center {
+        padding-bottom: 2.5rem !important;
+    }
+</style>
+
+    <!-- Main Content Layout (Sidebar + Messages Container) matching Home -->
+    <div class="flex flex-col w-full min-w-0 h-[calc(100vh-8rem)] max-h-[calc(100vh-8rem)] overflow-hidden">
+        <!-- Messages Workspace Card -->
+        <div class="w-full h-full min-h-0 max-h-full bg-white rounded-2xl shadow-sm border border-gray-200/80 overflow-hidden flex flex-col">
+
+            <!-- 1. Conversation List View -->
+            <div class="w-full flex-1 min-h-0 flex flex-col bg-white h-full min-w-0 overflow-hidden @(ConversationId.HasValue ? "hidden" : "flex")">
+                
+                <!-- Conversation List Header -->
+                <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between flex-shrink-0">
+                    <div class="flex items-center gap-2">
+                        <h1 class="text-xl font-bold text-gray-900 tracking-tight">Messages</h1>
+                        @if (_conversations != null && _conversations.Any(c => c.UnreadCount > 0))
+                        {
+                            var totalUnread = _conversations.Sum(c => c.UnreadCount);
+                            <span class="bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white text-xs font-bold px-2 py-0.5 rounded-full shadow-xs">
+                                @totalUnread
+                            </span>
+                        }
+                    </div>
+                    <button type="button"
+                            class="p-2 text-gray-400 hover:text-[#FF5500] hover:bg-orange-50 rounded-xl transition cursor-pointer"
+                            title="Reload list"
+                            @onclick="() => LoadConversationsAsync(true)">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Search Bar -->
+                <div class="p-3 border-b border-gray-100 flex-shrink-0">
+                    <div class="relative">
+                        <input type="text"
+                               class="w-full bg-gray-100 rounded-xl py-2 pl-9 pr-4 focus:outline-none focus:ring-2 focus:ring-[#FF5500] focus:bg-white text-sm text-gray-800 placeholder-gray-400 transition"
+                               placeholder="Search conversations..."
+                               @bind="_searchTerm"
+                               @bind:event="oninput" />
+                        <svg class="w-4 h-4 text-gray-400 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                  d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                        </svg>
+                    </div>
+                </div>
+
+                <!-- Conversation Items List Area -->
+                <div class="flex-1 min-h-0 overflow-y-auto divide-y divide-gray-50">
+                    @if (_isLoading)
+                    {
+                        <!-- Loading Skeletons -->
+                        @for (int i = 0; i < 5; i++)
+                        {
+                            <div class="p-4 flex items-center gap-3 animate-pulse">
+                                <div class="w-12 h-12 rounded-full bg-gray-200 flex-shrink-0"></div>
+                                <div class="flex-1 space-y-2">
+                                    <div class="h-3.5 bg-gray-200 rounded w-1/3"></div>
+                                    <div class="h-2.5 bg-gray-100 rounded w-3/4"></div>
+                                </div>
+                            </div>
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(_errorMessage))
+                    {
+                        <!-- Error State -->
+                        <div class="p-8 text-center flex flex-col items-center justify-center h-full">
+                            <div class="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center mb-3">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                          d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                                </svg>
+                            </div>
+                            <p class="text-sm font-medium text-red-600 mb-3">@_errorMessage</p>
+                            <button class="px-4 py-2 bg-orange-50 text-[#FF5500] hover:bg-orange-100 rounded-xl text-xs font-semibold transition cursor-pointer"
+                                    @onclick="() => LoadConversationsAsync(true)">
+                                Retry
+                            </button>
+                        </div>
+                    }
+                    else if (FilteredConversations == null || !FilteredConversations.Any())
+                    {
+                        <!-- Empty State -->
+                        <div class="p-8 text-center flex flex-col items-center justify-center h-full text-gray-400">
+                            <div class="w-14 h-14 rounded-2xl bg-orange-50 text-orange-400 flex items-center justify-center mb-3">
+                                <svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                          d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"></path>
+                                </svg>
+                            </div>
+                            <p class="text-sm font-semibold text-gray-700 mb-1">
+                                @(string.IsNullOrWhiteSpace(_searchTerm) ? "No conversations yet" : "No matching conversations")
+                            </p>
+                            <p class="text-xs text-gray-400 max-w-xs">
+                                @(string.IsNullOrWhiteSpace(_searchTerm) 
+                                    ? "When you connect with coaches or friends, your messages will appear here." 
+                                    : "Try searching with a different keyword.")
+                            </p>
+                        </div>
+                    }
+                    else
+                    {
+                        <!-- Conversations List -->
+                        @foreach (var item in FilteredConversations)
+                        {
+                            var isSelected = _selectedConversationId == item.ConversationId;
+                            var isUnread = item.UnreadCount > 0;
+                            <div class="group relative flex items-center gap-3 px-4 py-3.5 cursor-pointer transition @(isSelected ? "bg-orange-50/80 border-l-4 border-[#FF5500]" : "hover:bg-gray-50/80")"
+                                 @onclick="() => SelectConversation(item.ConversationId)">
+                                <!-- Avatar -->
+                                <div class="relative flex-shrink-0">
+                                    @if (!string.IsNullOrWhiteSpace(item.DisplayAvatar))
+                                    {
+                                        <img src="@item.DisplayAvatar" alt="@item.Title" class="w-12 h-12 rounded-full object-cover ring-2 ring-gray-100" />
+                                    }
+                                    else
+                                    {
+                                        <div class="w-12 h-12 rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-sm shadow-xs">
+                                            @GetInitials(item.Title)
+                                        </div>
+                                    }
+                                    @if (isUnread)
+                                    {
+                                        <span class="absolute bottom-0 right-0 w-3 h-3 bg-[#FF5500] border-2 border-white rounded-full"></span>
+                                    }
+                                </div>
+
+                                <!-- Info -->
+                                <div class="flex-1 min-w-0">
+                                    <div class="flex items-center justify-between gap-1 mb-1">
+                                        <span class="font-semibold text-sm truncate @(isUnread ? "text-gray-900" : "text-gray-800")">@item.Title</span>
+                                        @if (item.LastMessageAt.HasValue)
+                                        {
+                                            <span class="text-[11px] text-gray-400 flex-shrink-0">@FormatTime(item.LastMessageAt.Value)</span>
+                                        }
+                                    </div>
+                                    <div class="flex items-center justify-between gap-2">
+                                        <p class="text-xs truncate @(isUnread ? "font-semibold text-gray-900" : "text-gray-500")">
+                                            @(string.IsNullOrWhiteSpace(item.LastMessage) ? "Started a conversation" : item.LastMessage)
+                                        </p>
+                                        @if (item.UnreadCount > 0)
+                                        {
+                                            <span class="bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full shadow-xs flex-shrink-0">
+                                                @item.UnreadCount
+                                            </span>
+                                        }
+                                    </div>
+                                </div>
+
+                                <!-- Delete Conversation Action -->
+                                <button type="button"
+                                        class="opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition ml-1 cursor-pointer flex-shrink-0"
+                                        title="Delete conversation"
+                                        @onclick="() => PromptDeleteConversation(item.ConversationId, item.Title)"
+                                        @onclick:stopPropagation="true">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                              d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                                    </svg>
+                                </button>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+
+            <!-- 2. Conversation Detail View -->
+            <div class="w-full flex-1 min-h-0 flex flex-col bg-white h-full min-w-0 overflow-hidden @(ConversationId.HasValue ? "flex" : "hidden")">
+                @if (ConversationId.HasValue)
+                {
+                    @if (_isDetailLoading)
+                    {
+                        <!-- Detail Loading Skeleton -->
+                        <div class="px-5 py-4 border-b border-gray-100 flex items-center gap-3 animate-pulse">
+                            <div class="w-10 h-10 rounded-full bg-gray-200"></div>
+                            <div class="space-y-1.5 flex-1">
+                                <div class="h-4 bg-gray-200 rounded w-1/4"></div>
+                                <div class="h-3 bg-gray-100 rounded w-1/6"></div>
+                            </div>
+                        </div>
+                        <div class="flex-1 flex flex-col items-center justify-center p-8 text-center text-gray-400">
+                            <div class="w-8 h-8 border-3 border-[#FF5500] border-t-transparent rounded-full animate-spin mb-3"></div>
+                            <p class="text-sm font-medium text-gray-600">Loading conversation...</p>
+                        </div>
+                    }
+                    else if (!string.IsNullOrEmpty(_detailErrorMessage))
+                    {
+                        <!-- Detail Error State -->
+                        <div class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+                            <div class="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center mb-3">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                          d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                                </svg>
+                            </div>
+                            <h3 class="text-base font-bold text-gray-900 mb-1">Cannot load conversation</h3>
+                            <p class="text-xs text-red-500 mb-4">@_detailErrorMessage</p>
+                            <div class="flex items-center gap-2">
+                                <button type="button" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-semibold transition cursor-pointer"
+                                        @onclick="BackToConversationList">
+                                    Back to conversations
+                                </button>
+                                <button type="button" class="px-4 py-2 bg-orange-50 text-[#FF5500] hover:bg-orange-100 rounded-xl text-xs font-semibold transition cursor-pointer"
+                                        @onclick="() => LoadConversationDetailAsync(ConversationId.Value)">
+                                    Try again
+                                </button>
+                            </div>
+                        </div>
+                    }
+                    else if (_conversationDetail != null)
+                    {
+                        <!-- Detail Header -->
+                        <div class="px-5 py-3.5 border-b border-gray-100 flex items-center justify-between bg-white z-10 flex-shrink-0">
+                            <div class="flex items-center gap-3">
+                                <button type="button"
+                                        class="p-2 -ml-2 text-gray-600 hover:text-[#FF5500] hover:bg-orange-50 rounded-xl transition cursor-pointer flex items-center gap-1.5 font-semibold text-sm"
+                                        title="Back to conversations"
+                                        @onclick="BackToConversationList">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
+                                    </svg>
+                                    <span class="text-xs sm:text-sm">Back</span>
+                                </button>
+                                <div class="relative flex-shrink-0">
+                                    @if (!string.IsNullOrWhiteSpace(_conversationDetail.DisplayAvatar))
+                                    {
+                                        <img src="@_conversationDetail.DisplayAvatar" alt="@_conversationDetail.Title" class="w-10 h-10 rounded-full object-cover ring-2 ring-gray-100" />
+                                    }
+                                    else
+                                    {
+                                        <div class="w-10 h-10 rounded-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                                            @GetInitials(_conversationDetail.Title)
+                                        </div>
+                                    }
+                                </div>
+                                <div>
+                                    <h2 class="font-bold text-gray-900 text-base leading-tight">@_conversationDetail.Title</h2>
+                                    @if (_conversationDetail.IsBlockedByMe)
+                                    {
+                                        <span class="text-xs text-red-500 flex items-center gap-1 font-medium">
+                                            <span class="w-2 h-2 rounded-full bg-red-500 inline-block"></span>
+                                            Blocked
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-xs text-emerald-600 flex items-center gap-1 font-medium">
+                                            <span class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>
+                                            @(string.Equals(_conversationDetail.Type, "GROUP", StringComparison.OrdinalIgnoreCase) ? "Group conversation" : "Active conversation")
+                                        </span>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="flex items-center gap-1.5">
+                                @if (!string.Equals(_conversationDetail.Type, "GROUP", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    @if (_conversationDetail.IsBlockedByMe)
+                                    {
+                                        <button type="button"
+                                                class="px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                                                title="Unblock this user"
+                                                disabled="@_isBlockingAction"
+                                                @onclick="UnblockUserAsync">
+                                            <svg class="w-3.5 h-3.5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"></path>
+                                            </svg>
+                                            <span>Unblock</span>
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button"
+                                                class="px-3 py-1.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                                                title="Block this user"
+                                                @onclick="PromptBlockUser">
+                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path>
+                                            </svg>
+                                            <span>Block</span>
+                                        </button>
+                                    }
+                                }
+
+                                <button type="button"
+                                        class="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-xl transition cursor-pointer"
+                                        title="Delete conversation"
+                                        @onclick="() => PromptDeleteConversation(_conversationDetail.ConversationId, _conversationDetail.Title)">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                              d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Blocked Status Warning Banner -->
+                        @if (_conversationDetail.IsBlockedByMe)
+                        {
+                            <div class="px-5 py-2.5 bg-red-50/90 border-b border-red-100 flex items-center justify-between text-xs text-red-700 flex-shrink-0">
+                                <div class="flex items-center gap-2">
+                                    <svg class="w-4 h-4 text-red-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path>
+                                    </svg>
+                                    <span>You have blocked this user. You will not receive messages or notifications from them.</span>
+                                </div>
+                                <button type="button"
+                                        class="font-semibold text-red-800 hover:underline cursor-pointer flex-shrink-0 ml-2"
+                                        disabled="@_isBlockingAction"
+                                        @onclick="UnblockUserAsync">
+                                    Unblock
+                                </button>
+                            </div>
+                        }
+
+                        <!-- Message History Area -->
+                        <div id="messagesHistoryContainer" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-3 bg-gray-50/40 messages-history-scroll">
+                            @if (_conversationDetail.Messages == null || !_conversationDetail.Messages.Any())
+                            {
+                                <div class="h-full flex flex-col items-center justify-center text-center text-gray-400 my-auto">
+                                    <div class="w-12 h-12 rounded-full bg-orange-50 text-orange-400 flex items-center justify-center mb-2">
+                                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                                  d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"></path>
+                                        </svg>
+                                    </div>
+                                    <p class="text-sm font-medium text-gray-600">No messages yet</p>
+                                    <p class="text-xs text-gray-400">Say hello to begin your conversation!</p>
+                                </div>
+                            }
+                            else
+                            {
+                                @foreach (var msg in _conversationDetail.Messages)
+                                {
+                                    <div class="flex @(msg.IsMine ? "justify-end" : "justify-start items-end gap-2")">
+                                        @if (!msg.IsMine)
+                                        {
+                                            <div class="w-7 h-7 rounded-full flex-shrink-0 mb-1 overflow-hidden">
+                                                @if (!string.IsNullOrWhiteSpace(msg.SenderAvatar))
+                                                {
+                                                    <img src="@msg.SenderAvatar" alt="@msg.SenderName" class="w-full h-full object-cover" />
+                                                }
+                                                else
+                                                {
+                                                    <div class="w-full h-full bg-gradient-to-r from-[#FF8C00] to-[#FF3B00] text-white flex items-center justify-center font-bold text-[10px]">
+                                                        @GetInitials(msg.SenderName)
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+
+                                        <div class="flex flex-col @(msg.IsMine ? "items-end" : "items-start") max-w-[80%] sm:max-w-md">
+                                            @if (!msg.IsMine && string.Equals(_conversationDetail.Type, "GROUP", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                <span class="text-[11px] font-medium text-gray-500 mb-1 px-1">@msg.SenderName</span>
+                                            }
+                                            @if (string.Equals(msg.MessageType, "AUTO", StringComparison.OrdinalIgnoreCase) || string.Equals(msg.MessageType, "AUTO_REPLY", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                <span class="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-full flex items-center gap-1 mb-1 shadow-2xs">
+                                                    <svg class="w-3 h-3 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
+                                                    </svg>
+                                                    Automated Reply
+                                                </span>
+                                            }
+                                            <div class="px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words shadow-xs @(msg.IsMine
+                                                    ? "bg-gradient-to-r from-[#FF8C00] to-[#FF5500] text-white rounded-tr-xs"
+                                                    : (string.Equals(msg.MessageType, "AUTO", StringComparison.OrdinalIgnoreCase) || string.Equals(msg.MessageType, "AUTO_REPLY", StringComparison.OrdinalIgnoreCase)
+                                                        ? "bg-amber-50/70 text-gray-800 border border-amber-200 rounded-tl-xs"
+                                                        : "bg-white text-gray-800 border border-gray-100 rounded-tl-xs"))">
+                                                @if (!string.IsNullOrWhiteSpace(msg.Content))
+                                                {
+                                                    <span>@msg.Content</span>
+                                                }
+                                                @if (msg.Attachments != null && msg.Attachments.Any())
+                                                {
+                                                    <div class="@(!string.IsNullOrWhiteSpace(msg.Content) ? "mt-2" : "") space-y-2">
+                                                        @foreach (var att in msg.Attachments)
+                                                        {
+                                                            @if (IsVideoAttachment(att))
+                                                            {
+                                                                <div class="rounded-xl overflow-hidden bg-black/95 my-1 shadow-xs max-w-sm">
+                                                                    <video src="@att.MediaUrl" controls playsinline preload="metadata" class="w-full max-h-72 object-contain rounded-xl block"></video>
+                                                                </div>
+                                                            }
+                                                            else if (IsImageAttachment(att))
+                                                            {
+                                                                <div class="rounded-xl overflow-hidden cursor-pointer my-1 group relative max-w-sm"
+                                                                     @onclick="() => OpenImagePreview(att.MediaUrl)">
+                                                                    <img src="@att.MediaUrl" alt="Photo attachment" class="max-h-72 w-auto max-w-full rounded-xl object-cover group-hover:opacity-95 transition shadow-xs" />
+                                                                </div>
+                                                            }
+                                                            else
+                                                            {
+                                                                <a href="@att.MediaUrl" target="_blank" class="flex items-center gap-2 p-2.5 bg-black/10 rounded-xl text-xs hover:underline">
+                                                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"></path>
+                                                                    </svg>
+                                                                    <span>View attachment</span>
+                                                                </a>
+                                                            }
+                                                        }
+                                                    </div>
+                                                }
+                                            </div>
+                                            @if (msg.CreatedAt.HasValue)
+                                            {
+                                                <span class="text-[10px] text-gray-400 mt-1 px-1">
+                                                    @FormatMessageTime(msg.CreatedAt.Value)
+                                                </span>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            }
+                        </div>
+
+                        <!-- Message Composer Area -->
+                        <div class="p-4 bg-white border-t border-gray-100 flex-shrink-0">
+                            @if (_conversationDetail.IsBlockedByMe)
+                            {
+                                <div class="flex items-center justify-between bg-gray-50 rounded-xl p-3 text-xs text-gray-600 border border-gray-200">
+                                    <div class="flex items-center gap-2">
+                                        <svg class="w-4 h-4 text-gray-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m0 0v2m0-2h2m-2 0H10m11-3.5a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                                        </svg>
+                                        <span>You have blocked this user. Unblock them to send a message.</span>
+                                    </div>
+                                    <button type="button"
+                                            class="px-3 py-1.5 bg-[#FF5500] hover:bg-[#e04c00] text-white font-semibold rounded-lg text-xs transition cursor-pointer"
+                                            disabled="@_isBlockingAction"
+                                            @onclick="UnblockUserAsync">
+                                        Unblock
+                                    </button>
+                                </div>
+                            }
+                            else
+                            {
+                                @if (_selectedMedia.Any())
+                                {
+                                    <div class="flex items-center gap-2 pb-2.5 overflow-x-auto">
+                                        @for (int i = 0; i < _selectedMedia.Count; i++)
+                                        {
+                                            var idx = i;
+                                            var media = _selectedMedia[idx];
+                                            <div class="relative group w-16 h-16 rounded-xl overflow-hidden border border-gray-200 bg-gray-100 flex-shrink-0 flex items-center justify-center shadow-2xs">
+                                                @if (!string.IsNullOrWhiteSpace(media.PreviewUrl))
+                                                {
+                                                    <img src="@media.PreviewUrl" alt="Preview" class="w-full h-full object-cover" />
+                                                }
+                                                else
+                                                {
+                                                    <div class="flex flex-col items-center justify-center p-1 text-center">
+                                                        <svg class="w-6 h-6 text-[#FF5500]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                                                        </svg>
+                                                        <span class="text-[9px] text-gray-500 truncate max-w-[52px]">@media.FileName</span>
+                                                    </div>
+                                                }
+                                                <button type="button"
+                                                        class="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/75 hover:bg-red-600 text-white flex items-center justify-center text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+                                                        disabled="@(_isSending || _isUploadingMedia)"
+                                                        title="Remove media"
+                                                        @onclick="() => RemoveSelectedMedia(idx)">
+                                                    &times;
+                                                </button>
+                                            </div>
+                                        }
+                                        @if (_selectedMedia.Count < 5)
+                                        {
+                                            <label for="chatMediaInput"
+                                                   class="w-16 h-16 rounded-xl border-2 border-dashed border-gray-300 hover:border-[#FF5500] hover:bg-orange-50/40 flex flex-col items-center justify-center text-gray-400 hover:text-[#FF5500] transition cursor-pointer flex-shrink-0"
+                                                   title="Add more photos or videos">
+                                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
+                                                </svg>
+                                                <span class="text-[9px] font-semibold mt-0.5">Add</span>
+                                            </label>
+                                        }
+                                    </div>
+                                }
+
+                                <div class="flex items-center gap-2">
+                                    <label for="chatMediaInput"
+                                           class="p-2.5 rounded-xl text-gray-400 hover:text-[#FF5500] hover:bg-orange-50 transition cursor-pointer flex-shrink-0 flex items-center justify-center @(_selectedMedia.Count >= 5 || _isSending || _isUploadingMedia ? "opacity-40 cursor-not-allowed pointer-events-none" : "")"
+                                           title="Attach image or video">
+                                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                  d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                                        </svg>
+                                    </label>
+                                    <InputFile id="chatMediaInput" OnChange="HandleFileSelected" multiple accept="image/*,video/*"
+                                               disabled="@(_selectedMedia.Count >= 5 || _isSending || _isUploadingMedia)"
+                                               class="hidden" />
+
+                                    <textarea class="flex-1 bg-gray-100 rounded-xl px-4 py-2.5 text-sm text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#FF5500] focus:bg-white transition resize-none leading-relaxed"
+                                              placeholder="Type a message..."
+                                              rows="1"
+                                              maxlength="1000"
+                                              @bind="_messageText"
+                                              @bind:event="oninput"
+                                              @onkeydown="HandleKeyDown"
+                                              disabled="@(_isSending || _isUploadingMedia)"></textarea>
+
+                                    <button type="button"
+                                            class="p-2.5 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#FF5500] text-white hover:opacity-95 shadow-xs disabled:opacity-40 transition flex items-center justify-center flex-shrink-0 cursor-pointer"
+                                            disabled="@(_isSending || _isUploadingMedia || (string.IsNullOrWhiteSpace(_messageText) && !_selectedMedia.Any()))"
+                                            title="Send message"
+                                            @onclick="SendMessageAsync">
+                                        @if (_isSending || _isUploadingMedia)
+                                        {
+                                            <div class="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                                        }
+                                        else
+                                        {
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                      d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path>
+                                            </svg>
+                                        }
+                                    </button>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(_mediaErrorMessage))
+                            {
+                                <p class="text-xs text-red-500 mt-1.5 flex items-center gap-1 animate-in fade-in">
+                                    <svg class="w-3.5 h-3.5 flex-shrink-0 text-red-500" fill="currentColor" viewBox="0 0 20 20">
+                                        <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"></path>
+                                    </svg>
+                                    <span>@_mediaErrorMessage</span>
+                                </p>
+                            }
+                            @if (!string.IsNullOrEmpty(_sendErrorMessage))
+                            {
+                                <p class="text-xs text-red-500 mt-1.5 flex items-center gap-1 animate-in fade-in">
+                                    <svg class="w-3.5 h-3.5 flex-shrink-0 text-red-500" fill="currentColor" viewBox="0 0 20 20">
+                                        <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"></path>
+                                    </svg>
+                                    <span>@_sendErrorMessage</span>
+                                </p>
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    </div>
+
+<!-- Delete Conversation Modal Dialog -->
+@if (_showDeleteModal)
+{
+    <div class="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+         @onclick="CancelDelete">
+        <div class="bg-white rounded-2xl shadow-xl border border-gray-100 max-w-sm w-full p-6 text-center animate-in zoom-in-95"
+             @onclick:stopPropagation="true">
+            <div class="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center mx-auto mb-4">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                          d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                </svg>
+            </div>
+            <h3 class="text-lg font-bold text-gray-900 mb-2">Delete conversation?</h3>
+            <p class="text-xs text-gray-500 mb-6">
+                Are you sure you want to delete this conversation with <strong class="text-gray-700">@_conversationTitleToDelete</strong>? You can no longer see previous messages in this chat.
+            </p>
+            @if (!string.IsNullOrEmpty(_deleteErrorMessage))
+            {
+                <p class="text-xs text-red-500 mb-4 font-medium">@_deleteErrorMessage</p>
+            }
+            <div class="flex items-center gap-3">
+                <button type="button"
+                        class="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-700 font-semibold text-xs hover:bg-gray-50 transition cursor-pointer"
+                        disabled="@_isDeleting"
+                        @onclick="CancelDelete">
+                    Cancel
+                </button>
+                <button type="button"
+                        class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-xs shadow-xs transition flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                        disabled="@_isDeleting"
+                        @onclick="ConfirmDeleteConversationAsync">
+                    @if (_isDeleting)
+                    {
+                        <div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                        <span>Deleting...</span>
+                    }
+                    else
+                    {
+                        <span>Delete</span>
+                    }
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Block User Modal Dialog -->
+@if (_showBlockModal)
+{
+    <div class="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+         @onclick="CancelBlock">
+        <div class="bg-white rounded-2xl shadow-xl border border-gray-100 max-w-sm w-full p-6 text-center animate-in zoom-in-95"
+             @onclick:stopPropagation="true">
+            <div class="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center mx-auto mb-4">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                          d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path>
+                </svg>
+            </div>
+            <h3 class="text-lg font-bold text-gray-900 mb-2">Block @_conversationDetail?.Title?</h3>
+            <p class="text-xs text-gray-500 mb-6">
+                Are you sure you want to block this user? They will not be able to send you messages, and you will not receive any notifications from them.
+            </p>
+            @if (!string.IsNullOrEmpty(_blockErrorMessage))
+            {
+                <p class="text-xs text-red-500 mb-4 font-medium">@_blockErrorMessage</p>
+            }
+            <div class="flex items-center gap-3">
+                <button type="button"
+                        class="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-700 font-semibold text-xs hover:bg-gray-50 transition cursor-pointer"
+                        disabled="@_isBlockingAction"
+                        @onclick="CancelBlock">
+                    Cancel
+                </button>
+                <button type="button"
+                        class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-xs shadow-xs transition flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                        disabled="@_isBlockingAction"
+                        @onclick="ConfirmBlockUserAsync">
+                    @if (_isBlockingAction)
+                    {
+                        <div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                        <span>Blocking...</span>
+                    }
+                    else
+                    {
+                        <span>Block User</span>
+                    }
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Lightbox Image Preview Modal -->
+@if (!string.IsNullOrEmpty(_previewImageUrl))
+{
+    <div class="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+         @onclick="CloseImagePreview">
+        <div class="relative max-w-4xl max-h-[90vh] flex items-center justify-center" @onclick:stopPropagation="true">
+            <button type="button"
+                    class="absolute -top-11 right-0 w-9 h-9 rounded-full bg-white/20 hover:bg-white/40 text-white flex items-center justify-center text-xl font-bold transition cursor-pointer"
+                    title="Close"
+                    @onclick="CloseImagePreview">
+                &times;
+            </button>
+            <img src="@_previewImageUrl" alt="Full image preview" class="max-h-[85vh] max-w-full rounded-2xl object-contain shadow-2xl" />
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public Guid? ConversationId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "userId")]
+    public Guid? TargetUserId { get; set; }
+
+    private List<ConversationDto>? _conversations;
+    private bool _isLoading = true;
+    private string? _errorMessage;
+    private string _searchTerm = "";
+    private Guid? _selectedConversationId;
+
+    // Conversation Detail states
+    private ConversationDetailDto? _conversationDetail;
+    private bool _isDetailLoading = false;
+    private string? _detailErrorMessage;
+    private Guid? _loadedConversationId;
+    private bool _shouldScrollToBottom = false;
+
+    // Send Message states
+    private string _messageText = "";
+    private bool _isSending = false;
+    private string? _sendErrorMessage;
+    private Guid _currentUserId = Guid.Empty;
+    private List<SelectedMediaItem> _selectedMedia = new();
+    private bool _isUploadingMedia = false;
+    private string? _mediaErrorMessage;
+    private string? _previewImageUrl;
+
+    // Header & User states to match Home
+    private string userName = "Athlete";
+    private string userInitials = "A";
+    private string userRole = "Athlete";
+    private string headerSearchTerm = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Topbar do AppShellLayout render: đăng ký hành vi tìm kiếm cho trang này
+        Shell.SearchTerm = headerSearchTerm ?? string.Empty;
+        Shell.SearchInputHandler = e =>
+        {
+            HandleHeaderSearchInput(e);
+            return Task.CompletedTask;
+        };
+        Shell.SearchKeyUpHandler = e =>
+        {
+            HandleHeaderSearchKeyUp(e);
+            return Task.CompletedTask;
+        };
+        Shell.SearchExecuteHandler = () => { ExecuteHeaderSearch(); return Task.CompletedTask; };
+        Shell.SearchClearHandler = () => { ClearHeaderSearch(); return Task.CompletedTask; };
+
+        await LoadUserInfoAsync();
+
+        try
+        {
+            ChatHubClient.OnMessageReceived += HandleReceiveMessage;
+            await ChatHubClient.StartAsync();
+        }
+        catch { }
+
+        await LoadConversationsAsync();
+    }
+
+    private async Task LoadUserInfoAsync()
+    {
+        try
+        {
+            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+            var user = authState.User;
+            if (user.Identity?.IsAuthenticated == true)
+            {
+                var idClaim = user.FindFirst("sub")?.Value
+                              ?? user.FindFirst("nameid")?.Value
+                              ?? user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+                if (Guid.TryParse(idClaim, out var parsedId))
+                {
+                    _currentUserId = parsedId;
+                }
+
+                userName = user.Identity.Name ?? "Athlete";
+                var isCoach = user.IsInRole(AppRoles.Coach) ||
+                              user.IsInRole("COACH") ||
+                              string.Equals(user.FindFirst(ClaimTypes.Role)?.Value, AppRoles.Coach, StringComparison.OrdinalIgnoreCase);
+                userRole = isCoach ? "Coach" : "Trainee";
+
+                var parts = userName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0)
+                {
+                    userInitials = parts.Length > 1
+                        ? $"{parts[0][0]}{parts[^1][0]}".ToUpper()
+                        : parts[0].Length >= 2 ? parts[0].Substring(0, 2).ToUpper() : parts[0].ToUpper();
+                }
+            }
+        }
+        catch
+        {
+            userInitials = "Me";
+        }
+    }
+
+    private async Task HandleLogout()
+    {
+        await AuthService.LogoutAsync();
+        Navigation.NavigateTo("login");
+    }
+
+    private void HandleHeaderSearchInput(ChangeEventArgs e)
+    {
+        headerSearchTerm = e.Value?.ToString() ?? string.Empty;
+    }
+
+    private void HandleHeaderSearchKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") ExecuteHeaderSearch();
+    }
+
+    private void ExecuteHeaderSearch()
+    {
+        if (!string.IsNullOrWhiteSpace(headerSearchTerm))
+        {
+            Navigation.NavigateTo($"home?search={Uri.EscapeDataString(headerSearchTerm)}");
+        }
+    }
+
+    private void ClearHeaderSearch()
+    {
+        headerSearchTerm = string.Empty;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!ConversationId.HasValue && TargetUserId.HasValue)
+        {
+            try
+            {
+                var targetId = TargetUserId.Value;
+                _isLoading = true;
+                StateHasChanged();
+                var res = await ConversationService.GetOrCreateDirectConversationAsync(targetId);
+                if (res.Success && res.Data != null)
+                {
+                    Navigation.NavigateTo($"messages/{res.Data.ConversationId}");
+                    return;
+                }
+                else
+                {
+                    _errorMessage = res.Message ?? "Could not open conversation with this user.";
+                }
+            }
+            catch (Exception ex)
+            {
+                _errorMessage = $"Connection error: {ex.Message}";
+            }
+            finally
+            {
+                _isLoading = false;
+                StateHasChanged();
+            }
+        }
+
+        if (ConversationId.HasValue && ConversationId.Value != _loadedConversationId)
+        {
+            _selectedConversationId = ConversationId.Value;
+            _selectedMedia.Clear();
+            _mediaErrorMessage = null;
+            _ = ResetChatFileInputAsync();
+            await LoadConversationDetailAsync(ConversationId.Value);
+        }
+        else if (!ConversationId.HasValue)
+        {
+            _selectedConversationId = null;
+            _loadedConversationId = null;
+            _conversationDetail = null;
+            _detailErrorMessage = null;
+            _selectedMedia.Clear();
+            _mediaErrorMessage = null;
+            _ = ResetChatFileInputAsync();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_shouldScrollToBottom)
+        {
+            _shouldScrollToBottom = false;
+            await ScrollToBottomAsync();
+        }
+    }
+
+    private async Task ScrollToBottomAsync()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("eval", @"
+                (function() {
+                    var el = document.getElementById('messagesHistoryContainer') || document.querySelector('.messages-history-scroll');
+                    if (el) {
+                        el.scrollTop = el.scrollHeight;
+                        requestAnimationFrame(function() { if (el) el.scrollTop = el.scrollHeight; });
+                        setTimeout(function() { if (el) el.scrollTop = el.scrollHeight; }, 50);
+                        setTimeout(function() { if (el) el.scrollTop = el.scrollHeight; }, 150);
+                        setTimeout(function() { if (el) el.scrollTop = el.scrollHeight; }, 350);
+                    }
+                })();
+            ");
+        }
+        catch { }
+    }
+
+    private async Task LoadConversationsAsync(bool showLoading = true)
+    {
+        if (showLoading)
+        {
+            _isLoading = true;
+            _errorMessage = null;
+            StateHasChanged();
+        }
+
+        try
+        {
+            var response = await ConversationService.GetConversationsAsync();
+            if (response.Success)
+            {
+                _conversations = response.Data ?? new List<ConversationDto>();
+                if (_selectedConversationId.HasValue)
+                {
+                    var activeConv = _conversations.FirstOrDefault(c => c.ConversationId == _selectedConversationId.Value);
+                    if (activeConv != null)
+                    {
+                        activeConv.UnreadCount = 0;
+                    }
+                }
+            }
+            else
+            {
+                if (showLoading)
+                {
+                    _errorMessage = response.Message ?? "Failed to load conversations.";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (showLoading)
+            {
+                _errorMessage = $"Connection error: {ex.Message}";
+            }
+        }
+        finally
+        {
+            if (showLoading)
+            {
+                _isLoading = false;
+            }
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task LoadConversationDetailAsync(Guid convId)
+    {
+        _isDetailLoading = true;
+        _detailErrorMessage = null;
+        _conversationDetail = null;
+
+        try
+        {
+            var response = await ConversationService.GetConversationDetailAsync(convId);
+            if (response.Success && response.Data != null)
+            {
+                _conversationDetail = response.Data;
+                _loadedConversationId = convId;
+                _shouldScrollToBottom = true;
+
+                var convItem = _conversations?.FirstOrDefault(c => c.ConversationId == convId);
+                if (convItem != null)
+                {
+                    convItem.UnreadCount = 0;
+                }
+                else
+                {
+                    _ = LoadConversationsAsync(showLoading: false);
+                }
+
+                // Mark notifications for this conversation as read so AppHeader badge updates immediately
+                _ = NotificationService.MarkConversationNotificationsAsReadAsync(convId);
+
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(80);
+                    await InvokeAsync(async () => await ScrollToBottomAsync());
+                });
+            }
+            else
+            {
+                _detailErrorMessage = response.Message ?? "Cannot load conversation detail.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _detailErrorMessage = $"Connection error: {ex.Message}";
+        }
+        finally
+        {
+            _isDetailLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private IEnumerable<ConversationDto>? FilteredConversations
+    {
+        get
+        {
+            if (_conversations == null) return null;
+            if (string.IsNullOrWhiteSpace(_searchTerm)) return _conversations;
+
+            var term = _searchTerm.Trim().ToLowerInvariant();
+            return _conversations.Where(c =>
+                (!string.IsNullOrEmpty(c.Title) && c.Title.ToLowerInvariant().Contains(term)) ||
+                (!string.IsNullOrEmpty(c.OtherUserName) && c.OtherUserName.ToLowerInvariant().Contains(term)) ||
+                (!string.IsNullOrEmpty(c.LastMessage) && c.LastMessage.ToLowerInvariant().Contains(term))
+            );
+        }
+    }
+
+    private void SelectConversation(Guid id)
+    {
+        _selectedConversationId = id;
+        var conv = _conversations?.FirstOrDefault(c => c.ConversationId == id);
+        if (conv != null)
+        {
+            conv.UnreadCount = 0;
+        }
+        _ = NotificationService.MarkConversationNotificationsAsReadAsync(id);
+        _selectedMedia.Clear();
+        _mediaErrorMessage = null;
+        _ = ResetChatFileInputAsync();
+        Navigation.NavigateTo($"messages/{id}");
+    }
+
+    private void BackToConversationList()
+    {
+        _selectedConversationId = null;
+        _loadedConversationId = null;
+        _conversationDetail = null;
+        _detailErrorMessage = null;
+        _selectedMedia.Clear();
+        _mediaErrorMessage = null;
+        _ = ResetChatFileInputAsync();
+        Navigation.NavigateTo("messages");
+    }
+
+    private static bool IsImageAttachment(MessageAttachmentDto att)
+    {
+        if (string.Equals(att.MediaType, "IMAGE", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.IsNullOrEmpty(att.MediaUrl)) return false;
+        var cleanUrl = att.MediaUrl.Split('?')[0];
+        return cleanUrl.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsVideoAttachment(MessageAttachmentDto att)
+    {
+        if (string.Equals(att.MediaType, "VIDEO", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.IsNullOrEmpty(att.MediaUrl)) return false;
+        var cleanUrl = att.MediaUrl.Split('?')[0];
+        return cleanUrl.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".mov", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".avi", StringComparison.OrdinalIgnoreCase) ||
+               cleanUrl.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void OpenImagePreview(string? url)
+    {
+        if (!string.IsNullOrEmpty(url))
+        {
+            _previewImageUrl = url;
+        }
+    }
+
+    private void CloseImagePreview()
+    {
+        _previewImageUrl = null;
+    }
+
+    private async Task ResetChatFileInputAsync()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("eval", "var el = document.getElementById('chatMediaInput'); if (el) el.value = '';");
+        }
+        catch { }
+    }
+
+    private async Task RemoveSelectedMedia(int index)
+    {
+        if (_isSending || _isUploadingMedia) return;
+        if (index >= 0 && index < _selectedMedia.Count)
+        {
+            _selectedMedia.RemoveAt(index);
+            _mediaErrorMessage = null;
+            await ResetChatFileInputAsync();
+        }
+    }
+
+    private async Task HandleFileSelected(InputFileChangeEventArgs e)
+    {
+        if (_isSending || _isUploadingMedia) return;
+
+        _mediaErrorMessage = null;
+
+        IReadOnlyList<IBrowserFile> incomingFiles;
+        try
+        {
+            incomingFiles = e.GetMultipleFiles(10);
+        }
+        catch (InvalidOperationException)
+        {
+            _mediaErrorMessage = "You can select a maximum of 5 media files.";
+            await ResetChatFileInputAsync();
+            return;
+        }
+        catch (Exception ex)
+        {
+            _mediaErrorMessage = $"Error reading selected files: {ex.Message}";
+            await ResetChatFileInputAsync();
+            return;
+        }
+
+        if (incomingFiles == null || incomingFiles.Count == 0)
+        {
+            return;
+        }
+
+        int duplicateCount = 0;
+        bool limitExceeded = false;
+
+        foreach (var file in incomingFiles)
+        {
+            bool isDuplicate = _selectedMedia.Any(f =>
+                string.Equals(f.FileName, file.Name, StringComparison.OrdinalIgnoreCase) &&
+                f.Size == file.Size);
+
+            if (isDuplicate)
+            {
+                duplicateCount++;
+                continue;
+            }
+
+            if (_selectedMedia.Count >= 5)
+            {
+                limitExceeded = true;
+                break;
+            }
+
+            try
+            {
+                if (file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var isGif = file.ContentType.Equals("image/gif", StringComparison.OrdinalIgnoreCase);
+
+                    if (isGif)
+                    {
+                        using var ms = new MemoryStream();
+                        await using var stream = file.OpenReadStream(20 * 1024 * 1024);
+                        await stream.CopyToAsync(ms);
+                        var data = ms.ToArray();
+
+                        _selectedMedia.Add(new SelectedMediaItem
+                        {
+                            FileName = file.Name,
+                            ContentType = file.ContentType,
+                            Data = data,
+                            PreviewUrl = $"data:{file.ContentType};base64,{Convert.ToBase64String(data)}",
+                            IsVideo = false
+                        });
+                    }
+                    else
+                    {
+                        var optimizedFile = await file.RequestImageFileAsync("image/jpeg", 1280, 1280);
+                        using var ms = new MemoryStream();
+                        await using var stream = optimizedFile.OpenReadStream(20 * 1024 * 1024);
+                        await stream.CopyToAsync(ms);
+                        var data = ms.ToArray();
+
+                        _selectedMedia.Add(new SelectedMediaItem
+                        {
+                            FileName = Path.ChangeExtension(file.Name, ".jpg"),
+                            ContentType = "image/jpeg",
+                            Data = data,
+                            PreviewUrl = $"data:image/jpeg;base64,{Convert.ToBase64String(data)}",
+                            IsVideo = false
+                        });
+                    }
+                }
+                else
+                {
+                    using var ms = new MemoryStream();
+                    await using var stream = file.OpenReadStream(100 * 1024 * 1024);
+                    await stream.CopyToAsync(ms);
+                    var data = ms.ToArray();
+
+                    _selectedMedia.Add(new SelectedMediaItem
+                    {
+                        FileName = file.Name,
+                        ContentType = file.ContentType,
+                        Data = data,
+                        PreviewUrl = string.Empty,
+                        IsVideo = true
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                _mediaErrorMessage = $"Failed to process '{file.Name}': {ex.Message}";
+            }
+        }
+
+        if (limitExceeded)
+        {
+            _mediaErrorMessage = "You can select a maximum of 5 media files.";
+        }
+        else if (duplicateCount > 0)
+        {
+            _mediaErrorMessage = duplicateCount == 1
+                ? "1 duplicate file was skipped."
+                : $"{duplicateCount} duplicate files were skipped.";
+        }
+
+        await ResetChatFileInputAsync();
+    }
+
+    private static string GetInitials(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "💬";
+        var parts = name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1) return parts[0][0].ToString().ToUpperInvariant();
+        return (parts[0][0].ToString() + parts[^1][0].ToString()).ToUpperInvariant();
+    }
+
+    private static string FormatTime(DateTime dt)
+    {
+        var localTime = dt.ToLocalTime();
+        var now = DateTime.Now;
+        var diff = now - localTime;
+
+        if (diff.TotalMinutes < 1) return "Just now";
+        if (diff.TotalMinutes < 60) return $"{(int)diff.TotalMinutes}m";
+        if (diff.TotalHours < 24 && localTime.Date == now.Date) return localTime.ToString("HH:mm");
+        if (localTime.Date == now.Date.AddDays(-1)) return "Yesterday";
+        if (diff.TotalDays < 7) return localTime.ToString("ddd");
+
+        return localTime.ToString("MM/dd");
+    }
+
+    private static string FormatMessageTime(DateTime dt)
+    {
+        var localTime = dt.ToLocalTime();
+        var now = DateTime.Now;
+        if (localTime.Date == now.Date)
+        {
+            return localTime.ToString("HH:mm");
+        }
+        if (localTime.Year == now.Year)
+        {
+            return localTime.ToString("dd/MM HH:mm");
+        }
+        return localTime.ToString("dd/MM/yyyy HH:mm");
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey)
+        {
+            if (!string.IsNullOrWhiteSpace(_messageText) || _selectedMedia.Any())
+            {
+                await SendMessageAsync();
+            }
+        }
+    }
+
+    private async Task SendMessageAsync()
+    {
+        if (!ConversationId.HasValue || _isSending || _isUploadingMedia) return;
+        if (string.IsNullOrWhiteSpace(_messageText) && !_selectedMedia.Any()) return;
+
+        var content = _messageText?.Trim() ?? string.Empty;
+        if (content.Length > 1000)
+        {
+            _sendErrorMessage = "Message cannot exceed 1000 characters.";
+            return;
+        }
+
+        _isSending = true;
+        _sendErrorMessage = null;
+        _mediaErrorMessage = null;
+
+        try
+        {
+            var attachments = new List<CreateMessageAttachmentDto>();
+
+            if (_selectedMedia.Any())
+            {
+                _isUploadingMedia = true;
+                StateHasChanged();
+
+                var payloads = _selectedMedia.Select(m => new UploadMediaPayload
+                {
+                    FileName = m.FileName,
+                    ContentType = m.ContentType,
+                    Data = m.Data
+                });
+
+                var uploadRes = await FileUploadService.UploadPostMediaAsync(payloads);
+                _isUploadingMedia = false;
+
+                if (!uploadRes.Success || uploadRes.Data == null)
+                {
+                    _sendErrorMessage = uploadRes.Message ?? "Failed to upload attachments.";
+                    _isSending = false;
+                    return;
+                }
+
+                attachments = uploadRes.Data.Select(d => new CreateMessageAttachmentDto
+                {
+                    MediaUrl = d.MediaUrl,
+                    MediaType = d.MediaType
+                }).ToList();
+            }
+
+            var request = new SendMessageRequestDto
+            {
+                Content = content,
+                Attachments = attachments
+            };
+
+            var response = await ConversationService.SendMessageAsync(
+                ConversationId.Value,
+                request);
+
+            if (response.Success && response.Data != null)
+            {
+                _messageText = "";
+                _selectedMedia.Clear();
+                _ = ResetChatFileInputAsync();
+
+                var sentMsg = response.Data;
+                sentMsg.IsMine = true;
+
+                if (_conversationDetail != null && !_conversationDetail.Messages.Any(m => m.Id == sentMsg.Id))
+                {
+                    _conversationDetail.Messages.Add(sentMsg);
+                    _shouldScrollToBottom = true;
+                }
+
+                if (sentMsg.AutoReply != null && _conversationDetail != null && !_conversationDetail.Messages.Any(m => m.Id == sentMsg.AutoReply.Id))
+                {
+                    sentMsg.AutoReply.IsMine = false;
+                    _conversationDetail.Messages.Add(sentMsg.AutoReply);
+                    _shouldScrollToBottom = true;
+                    await UpdateConversationListItemAsync(sentMsg.AutoReply, isFromMe: false);
+                }
+                else
+                {
+                    await UpdateConversationListItemAsync(sentMsg, isFromMe: true);
+                }
+
+                if (_conversationDetail != null)
+                {
+                    _conversationDetail.Messages = _conversationDetail.Messages
+                        .OrderBy(m => m.CreatedAt ?? DateTime.MinValue)
+                        .ToList();
+                }
+            }
+            else
+            {
+                _sendErrorMessage = response.Message ?? "Failed to send message. Please try again.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _sendErrorMessage = $"Connection error: {ex.Message}";
+        }
+        finally
+        {
+            _isSending = false;
+            _isUploadingMedia = false;
+        }
+    }
+
+    private async void HandleReceiveMessage(MessageDto msg)
+    {
+        await InvokeAsync(async () =>
+        {
+            var type = msg.MessageType?.ToUpperInvariant();
+            bool isBlockType = type == "BLOCK" || type == "BLOCKED";
+            bool isAutoType = type == "AUTO" || type == "AUTO_REPLY";
+
+            // Người nhận không bao giờ nhận tin nhắn gửi trong lúc người gửi bị chặn
+            if (isBlockType && msg.SenderId != _currentUserId)
+            {
+                return;
+            }
+            // Người chặn không nhận tin nhắn auto-reply hệ thống gửi hộ
+            if (isAutoType && msg.SenderId == _currentUserId)
+            {
+                return;
+            }
+
+            if (_selectedConversationId.HasValue && _selectedConversationId.Value == msg.ConversationId)
+            {
+                if (_conversationDetail != null)
+                {
+                    // Nếu đang chặn thì không hiển thị tin nhắn block hay auto
+                    if (_conversationDetail.IsBlockedByMe && (isBlockType || isAutoType))
+                    {
+                        return;
+                    }
+
+                    if (!_conversationDetail.Messages.Any(m => m.Id == msg.Id))
+                    {
+                        msg.IsMine = (msg.SenderId == _currentUserId);
+                        _conversationDetail.Messages.Add(msg);
+                        _conversationDetail.Messages = _conversationDetail.Messages
+                            .OrderBy(m => m.CreatedAt ?? DateTime.MinValue)
+                            .ToList();
+                        _shouldScrollToBottom = true;
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(50);
+                            await InvokeAsync(async () => await ScrollToBottomAsync());
+                        });
+                    }
+                }
+
+                _ = NotificationService.MarkConversationNotificationsAsReadAsync(msg.ConversationId);
+            }
+
+            var conv = _conversations?.FirstOrDefault(c => c.ConversationId == msg.ConversationId);
+            if (_conversationDetail != null && _conversationDetail.IsBlockedByMe && (isBlockType || isAutoType))
+            {
+                // Ignore updating preview for blocker
+            }
+            else
+            {
+                await UpdateConversationListItemAsync(msg, isFromMe: (msg.SenderId == _currentUserId));
+            }
+            StateHasChanged();
+        });
+    }
+
+    private async Task UpdateConversationListItemAsync(MessageDto msg, bool isFromMe)
+    {
+        if (_conversations == null)
+        {
+            await LoadConversationsAsync(showLoading: false);
+            return;
+        }
+
+        var conv = _conversations.FirstOrDefault(c => c.ConversationId == msg.ConversationId);
+        if (conv != null)
+        {
+            var preview = !string.IsNullOrWhiteSpace(msg.Content)
+                ? msg.Content
+                : (msg.Attachments?.Any(a => string.Equals(a.MediaType, "VIDEO", StringComparison.OrdinalIgnoreCase)) == true
+                    ? "[Video]"
+                    : (msg.Attachments?.Any() == true ? "[Photo]" : "Sent a message"));
+
+            conv.LastMessage = preview;
+            conv.LastMessageAt = msg.CreatedAt ?? DateTime.UtcNow;
+            conv.LastMessageSenderId = msg.SenderId;
+
+            if (!isFromMe && (!_selectedConversationId.HasValue || _selectedConversationId.Value != msg.ConversationId))
+            {
+                conv.UnreadCount++;
+            }
+
+            _conversations = _conversations
+                .OrderByDescending(c => c.LastMessageAt ?? c.UpdatedAt ?? DateTime.MinValue)
+                .ToList();
+        }
+        else
+        {
+            await LoadConversationsAsync(showLoading: false);
+        }
+    }
+
+    // Delete Conversation Modal states & methods
+    private bool _showDeleteModal = false;
+    private Guid? _conversationIdToDelete;
+    private string? _conversationTitleToDelete;
+    private bool _isDeleting = false;
+    private string? _deleteErrorMessage;
+
+    private void PromptDeleteConversation(Guid convId, string? title)
+    {
+        _conversationIdToDelete = convId;
+        _conversationTitleToDelete = title;
+        _deleteErrorMessage = null;
+        _showDeleteModal = true;
+    }
+
+    private void CancelDelete()
+    {
+        if (_isDeleting) return;
+        _showDeleteModal = false;
+        _conversationIdToDelete = null;
+        _conversationTitleToDelete = null;
+        _deleteErrorMessage = null;
+    }
+
+    private async Task ConfirmDeleteConversationAsync()
+    {
+        if (!_conversationIdToDelete.HasValue || _isDeleting) return;
+
+        _isDeleting = true;
+        _deleteErrorMessage = null;
+
+        try
+        {
+            var targetId = _conversationIdToDelete.Value;
+            var response = await ConversationService.DeleteConversationAsync(targetId);
+
+            if (response.Success)
+            {
+                if (_conversations != null)
+                {
+                    _conversations.RemoveAll(c => c.ConversationId == targetId);
+                }
+
+                if (_selectedConversationId.HasValue && _selectedConversationId.Value == targetId)
+                {
+                    BackToConversationList();
+                }
+
+                _showDeleteModal = false;
+                _conversationIdToDelete = null;
+                _conversationTitleToDelete = null;
+            }
+            else
+            {
+                _deleteErrorMessage = response.Message ?? "Failed to delete conversation. Please try again.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _deleteErrorMessage = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            _isDeleting = false;
+        }
+    }
+
+    // Block / Unblock Modal states & methods
+    private bool _showBlockModal = false;
+    private bool _isBlockingAction = false;
+    private string? _blockErrorMessage;
+
+    private void PromptBlockUser()
+    {
+        _blockErrorMessage = null;
+        _showBlockModal = true;
+    }
+
+    private void CancelBlock()
+    {
+        if (_isBlockingAction) return;
+        _showBlockModal = false;
+        _blockErrorMessage = null;
+    }
+
+    private async Task ConfirmBlockUserAsync()
+    {
+        if (!ConversationId.HasValue || _isBlockingAction) return;
+
+        _isBlockingAction = true;
+        _blockErrorMessage = null;
+
+        try
+        {
+            var response = await ConversationService.BlockUserAsync(ConversationId.Value);
+            if (response.Success)
+            {
+                if (_conversationDetail != null)
+                {
+                    _conversationDetail.IsBlockedByMe = true;
+                }
+                _showBlockModal = false;
+            }
+            else
+            {
+                _blockErrorMessage = response.Message ?? "Failed to block user.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _blockErrorMessage = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            _isBlockingAction = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task UnblockUserAsync()
+    {
+        if (!ConversationId.HasValue || _isBlockingAction) return;
+
+        _isBlockingAction = true;
+
+        try
+        {
+            var response = await ConversationService.UnblockUserAsync(ConversationId.Value);
+            if (response.Success)
+            {
+                if (_conversationDetail != null)
+                {
+                    _conversationDetail.IsBlockedByMe = false;
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            _isBlockingAction = false;
+            StateHasChanged();
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Shell.Reset();
+        ChatHubClient.OnMessageReceived -= HandleReceiveMessage;
+        return ValueTask.CompletedTask;
+    }
+}

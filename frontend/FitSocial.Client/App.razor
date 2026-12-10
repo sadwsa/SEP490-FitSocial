@@ -1,26 +1,62 @@
-<CascadingAuthenticationState>
-    <Router AppAssembly="@typeof(App).Assembly">
-        <Found Context="routeData">
-            <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)">
-                <NotAuthorized>
-                    <div class="not-authorized-container text-center p-5">
-                        <h3>🔒 Yêu cầu đăng nhập</h3>
-                        <p class="text-muted">Bạn cần đăng nhập để truy cập trang này.</p>
-                        <a href="login" class="btn btn-primary mt-3">Đăng nhập ngay</a>
-                    </div>
-                </NotAuthorized>
-            </AuthorizeRouteView>
-            <FocusOnNavigate RouteData="@routeData" Selector="h1" />
-        </Found>
-        <NotFound>
-            <PageTitle>Không tìm thấy trang - FitSocial</PageTitle>
-            <LayoutView Layout="@typeof(MainLayout)">
-                <div class="not-found-container text-center p-5">
-                    <h1 class="display-4">404</h1>
-                    <p class="lead">Trang bạn tìm kiếm không tồn tại.</p>
-                    <a href="" class="btn btn-outline-primary">Quay về Bảng tin</a>
-                </div>
-            </LayoutView>
-        </NotFound>
-    </Router>
-</CascadingAuthenticationState>
+@inject HttpClient Http
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider AuthStateProvider
+@using FitSocial.Client.Pages
+
+@if (isChecking)
+{
+    <div class="boot-splash">
+        <img src="img/fitconnect-logo.png" alt="FitConnect" />
+        <div class="boot-brand">FitConnect</div>
+        <div class="boot-spinner"></div>
+        <p>Loading FitConnect...</p>
+    </div>
+}
+else if (!isOnline)
+{
+    <ConnectionError />
+}
+else
+{
+    <CascadingAuthenticationState>
+        <Router AppAssembly="@typeof(App).Assembly">
+            <Found Context="routeData">
+                <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(AppShellLayout)">
+                    <NotAuthorized>
+                        <RedirectToLogin />
+                    </NotAuthorized>
+                </AuthorizeRouteView>
+                <FocusOnNavigate RouteData="@routeData" Selector="h1" />
+            </Found>
+            <NotFound>
+                <PageTitle>Không tìm thấy trang - FitConnect</PageTitle>
+                <RedirectToHome />
+            </NotFound>
+        </Router>
+    </CascadingAuthenticationState>
+}
+
+@code {
+    private bool isChecking = true;
+    private bool isOnline = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var healthTask = Task.Run(async () =>
+        {
+            try { await Http.GetAsync(""); return true; }
+            catch { return false; }
+        });
+
+        var authTask = Task.Run(async () =>
+        {
+            try { await AuthStateProvider.GetAuthenticationStateAsync(); }
+            catch { }
+        });
+
+        await Task.WhenAll(healthTask, authTask);
+
+        isOnline = await healthTask;
+        isChecking = false;
+    }
+}

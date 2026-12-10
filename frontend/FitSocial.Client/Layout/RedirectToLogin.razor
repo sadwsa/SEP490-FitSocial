@@ -1,0 +1,20 @@
+@inject NavigationManager Navigation
+
+@code {
+    protected override void OnInitialized()
+    {
+        var returnUrl = Navigation.ToBaseRelativePath(Navigation.Uri);
+        if (string.IsNullOrEmpty(returnUrl))
+        {
+            Navigation.NavigateTo("login");
+        }
+        else if (returnUrl.StartsWith("admin", StringComparison.OrdinalIgnoreCase))
+        {
+            Navigation.NavigateTo("/admin/login");
+        }
+        else
+        {
+            Navigation.NavigateTo($"login?returnUrl={Uri.EscapeDataString(returnUrl)}");
+        }
+    }
+}

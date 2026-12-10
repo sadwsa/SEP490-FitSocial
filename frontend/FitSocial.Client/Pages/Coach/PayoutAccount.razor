@@ -1,0 +1,446 @@
+@page "/coach/payout-account"
+@page "/payout-account"
+@implements IDisposable
+@attribute [Authorize(Roles = "COACH,TRAINEE,Coach,Trainee,coach,trainee")]
+@using FitSocial.Client.Layout
+@using FitSocial.Client.Models.Coaches
+@using FitSocial.Client.Services.Coaches
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@inject ICoachService CoachService
+@inject AppShellContext Shell
+
+<PageTitle>Payout Account - FitConnect</PageTitle>
+
+<!-- Main Content -->
+<div class="flex flex-col gap-4 min-w-0">
+            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 md:p-8">
+                <div class="flex items-center justify-between pb-6 border-b border-gray-100 mb-6">
+                    <div>
+                        <h1 class="text-xl md:text-2xl font-black text-gray-900 tracking-tight">
+                            Payout Bank Account
+                        </h1>
+                        <p class="text-xs md:text-sm text-gray-500 mt-1">
+                            Connect your Vietnamese bank account to receive earnings and refunds via NAPAS 24/7.
+                        </p>
+                    </div>
+                    <div class="w-12 h-12 rounded-xl bg-orange-50 flex items-center justify-center text-[#FF5500]">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                        </svg>
+                    </div>
+                </div>
+
+                @if (!string.IsNullOrEmpty(errorMessage))
+                {
+                    <div class="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-3">
+                        <svg class="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                        <span>@errorMessage</span>
+                    </div>
+                }
+
+                @if (!string.IsNullOrEmpty(successMessage))
+                {
+                    <div class="mb-6 p-4 rounded-xl bg-green-50 border border-green-200 text-green-700 text-sm flex items-start gap-3">
+                        <svg class="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                        </svg>
+                        <span>@successMessage</span>
+                    </div>
+                }
+
+                @if (isLoading)
+                {
+                    <div class="flex flex-col items-center justify-center py-12">
+                        <div class="w-10 h-10 border-4 border-orange-200 border-t-[#FF5500] rounded-full animate-spin mb-4"></div>
+                        <p class="text-sm text-gray-500 font-medium">Loading payout details...</p>
+                    </div>
+                }
+                else
+                {
+                    <EditForm Model="@accountForm" OnValidSubmit="HandleSaveAccount">
+                        <DataAnnotationsValidator />
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                            <!-- 1. Select Bank (Searchable Combobox) -->
+                            <div class="md:col-span-2 relative">
+                                <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                                    Bank Name <span class="text-red-500">*</span>
+                                </label>
+                                <div class="relative">
+                                    <input type="text"
+                                           class="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FF5500] transition"
+                                           placeholder="Type bank name or code (e.g. VCB, MB, Techcombank)..."
+                                           value="@bankSearchTerm"
+                                           @oninput="OnBankSearchInput"
+                                           @onfocus="() => isBankDropdownOpen = true" />
+                                    <div class="absolute right-3 top-3 text-gray-400 pointer-events-none">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                                        </svg>
+                                    </div>
+                                </div>
+
+                                @if (isBankDropdownOpen && filteredBanks.Any())
+                                {
+                                    <div class="fixed inset-0 z-40" @onclick="() => isBankDropdownOpen = false"></div>
+                                    <div class="absolute z-50 w-full mt-1 bg-white border border-gray-200 rounded-xl shadow-xl max-h-60 overflow-y-auto">
+                                        @foreach (var bank in filteredBanks)
+                                        {
+                                            <button type="button"
+                                                    class="w-full text-left px-4 py-2.5 hover:bg-orange-50 flex items-center gap-3 border-b border-gray-50 last:border-b-0 transition"
+                                                    @onclick="() => SelectBank(bank)">
+                                                @if (!string.IsNullOrEmpty(bank.Logo))
+                                                {
+                                                    <img src="@bank.Logo" alt="@bank.ShortName" class="h-6 w-auto max-w-[40px] object-contain flex-shrink-0" />
+                                                }
+                                                <div class="flex flex-col min-w-0">
+                                                    <span class="text-sm font-bold text-gray-800">
+                                                        @bank.ShortName <span class="text-xs text-gray-400 font-normal">(@bank.Code)</span>
+                                                    </span>
+                                                    <span class="text-xs text-gray-500 truncate">@bank.Name</span>
+                                                </div>
+                                            </button>
+                                        }
+                                    </div>
+                                }
+                                <ValidationMessage For="@(() => accountForm.BankName)" class="text-red-500 text-xs mt-1" />
+                            </div>
+
+                            <!-- 2. Bank BIN Code -->
+                            <div>
+                                <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                                    Bank BIN Code
+                                </label>
+                                <input type="text"
+                                       value="@accountForm.BankCode"
+                                       readonly
+                                       class="w-full bg-gray-100 border border-gray-200 rounded-xl px-4 py-2.5 text-sm font-semibold text-gray-600 cursor-not-allowed"
+                                       placeholder="Auto-filled on bank selection" />
+                                <ValidationMessage For="@(() => accountForm.BankCode)" class="text-red-500 text-xs mt-1" />
+                            </div>
+
+                            <!-- 3. Account Number -->
+                            <div>
+                                <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                                    Account Number <span class="text-red-500">*</span>
+                                </label>
+                                <div class="relative">
+                                    <InputText type="@(showAccountNumber ? "text" : "password")"
+                                               @bind-Value="accountForm.AccountNumber"
+                                               class="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 pr-16 text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FF5500] transition"
+                                               placeholder="Enter bank account number" />
+                                    <button type="button"
+                                            @onclick="() => showAccountNumber = !showAccountNumber"
+                                            class="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-gray-500 hover:text-gray-800 cursor-pointer">
+                                        @(showAccountNumber ? "Hide" : "Show")
+                                    </button>
+                                </div>
+                                <p class="text-[11px] text-gray-400 mt-1">Enter 6–20 digits without spaces or special characters.</p>
+                                <ValidationMessage For="@(() => accountForm.AccountNumber)" class="text-red-500 text-xs mt-1" />
+                            </div>
+
+                            <!-- 4. Account Holder Name -->
+                            <div>
+                                <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                                    Account Holder Name <span class="text-red-500">*</span>
+                                </label>
+                                <InputText @bind-Value="accountForm.AccountName"
+                                           class="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 text-sm font-bold uppercase focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FF5500] transition"
+                                           placeholder="e.g. NGUYEN VAN A" />
+                                <p class="text-[11px] text-gray-400 mt-1">Automatically normalized to uppercase without diacritics (NAPAS 24/7 standard).</p>
+                                <ValidationMessage For="@(() => accountForm.AccountName)" class="text-red-500 text-xs mt-1" />
+                            </div>
+
+                            <!-- 5. Branch (Optional) -->
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                                    Branch <span class="text-gray-400 font-normal lowercase">(optional)</span>
+                                </label>
+                                <InputText @bind-Value="accountForm.Branch"
+                                           class="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FF5500] transition"
+                                           placeholder="e.g. Ba Dinh Branch, HCMC..." />
+                            </div>
+                        </div>
+
+                        <!-- Action Buttons -->
+                        <div class="flex items-center justify-between pt-4 border-t border-gray-100">
+                            <span class="text-xs text-gray-400">
+                                * Account details are secured with AES encryption.
+                            </span>
+                            <div class="flex items-center gap-3">
+                                @if (hasExistingAccount)
+                                {
+                                    @if (confirmingDelete)
+                                    {
+                                        <span class="text-xs font-semibold text-red-600">Confirm delete?</span>
+                                        <button type="button"
+                                                disabled="@(isSubmitting || isDeleting)"
+                                                @onclick="HandleDeleteAccount"
+                                                class="px-4 py-2.5 bg-red-600 text-white hover:bg-red-700 rounded-xl text-sm font-bold transition duration-200 disabled:opacity-50 flex items-center gap-2">
+                                            @if (isDeleting)
+                                            {
+                                                <div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                                            }
+                                            <span>Yes, Delete</span>
+                                        </button>
+                                        <button type="button"
+                                                disabled="@isDeleting"
+                                                @onclick="() => confirmingDelete = false"
+                                                class="px-3 py-2.5 bg-gray-100 text-gray-700 hover:bg-gray-200 rounded-xl text-sm font-semibold transition">
+                                            Cancel
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button"
+                                                disabled="@(isSubmitting || isDeleting)"
+                                                @onclick="() => confirmingDelete = true"
+                                                class="px-4 py-2.5 bg-red-50 text-red-600 hover:bg-red-100 rounded-xl text-sm font-bold border border-red-200 transition duration-200 disabled:opacity-50 flex items-center gap-2">
+                                            <span>Delete Account</span>
+                                        </button>
+                                    }
+                                }
+                                <button type="submit"
+                                        disabled="@(isSubmitting || isDeleting)"
+                                        class="px-6 py-2.5 bg-gradient-to-r from-[#FF8C00] to-[#FF5500] text-white rounded-xl text-sm font-bold shadow-md hover:shadow-lg hover:-translate-y-0.5 transition duration-200 disabled:opacity-50 flex items-center gap-2">
+                                    @if (isSubmitting)
+                                    {
+                                        <div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                                    }
+                                    <span>@(hasExistingAccount ? "Save Changes" : "Save Account")</span>
+                                </button>
+                            </div>
+                        </div>
+                    </EditForm>
+                }
+            </div>
+        </div>
+
+@code {
+    private CreateCoachBankAccountDto accountForm = new() { IsDefault = true };
+    private Guid? existingBankId = null;
+    private bool isLoading = true;
+    private bool isSubmitting = false;
+    private bool isDeleting = false;
+    private bool confirmingDelete = false;
+    private bool hasExistingAccount = false;
+    private bool showAccountNumber = true;
+
+    private string errorMessage = "";
+    private string successMessage = "";
+
+    private List<BankItemDto> allBanks = new();
+    private List<BankItemDto> filteredBanks = new();
+    private string bankSearchTerm = "";
+    private bool isBankDropdownOpen = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Shell.ShowSearch = false;
+
+        await LoadBankListAsync();
+        await LoadBankAccountAsync();
+    }
+
+    public void Dispose()
+    {
+        Shell.Reset();
+    }
+
+    private async Task LoadBankListAsync()
+    {
+        allBanks = await CoachService.GetVietnameseBanksAsync();
+        filteredBanks = allBanks;
+    }
+
+    private void OnBankSearchInput(ChangeEventArgs e)
+    {
+        bankSearchTerm = e.Value?.ToString() ?? "";
+        isBankDropdownOpen = true;
+        accountForm.BankName = string.Empty;
+        accountForm.BankCode = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(bankSearchTerm))
+        {
+            filteredBanks = allBanks;
+        }
+        else
+        {
+            var term = bankSearchTerm.Trim().ToLowerInvariant();
+            filteredBanks = allBanks.Where(b =>
+                b.ShortName.ToLowerInvariant().Contains(term) ||
+                b.Code.ToLowerInvariant().Contains(term) ||
+                b.Name.ToLowerInvariant().Contains(term) ||
+                b.Bin.Contains(term)
+            ).ToList();
+        }
+    }
+
+    private void SelectBank(BankItemDto bank)
+    {
+        accountForm.BankName = bank.ShortName;
+        accountForm.BankCode = bank.Bin;
+        bankSearchTerm = $"{bank.ShortName} ({bank.Code})";
+        isBankDropdownOpen = false;
+    }
+
+    private async Task LoadBankAccountAsync()
+    {
+        isLoading = true;
+        errorMessage = "";
+
+        try
+        {
+            var response = await CoachService.GetBankAccountsAsync();
+            if (!response.Success)
+            {
+                errorMessage = response.Message ?? "Failed to load bank account details.";
+                hasExistingAccount = false;
+                existingBankId = null;
+                accountForm = new CreateCoachBankAccountDto { IsDefault = true };
+                return;
+            }
+
+            if (response.Data != null && response.Data.Any())
+            {
+                var existing = response.Data.FirstOrDefault(a => a.IsDefault == true)
+                            ?? response.Data.First();
+                existingBankId = existing.BankId;
+                hasExistingAccount = true;
+                showAccountNumber = false;
+
+                accountForm = new CreateCoachBankAccountDto
+                {
+                    BankName = existing.BankName ?? "",
+                    BankCode = existing.BankCode ?? "",
+                    AccountName = existing.AccountName ?? "",
+                    AccountNumber = existing.AccountNumber ?? "",
+                    Branch = existing.Branch,
+                    IsDefault = true
+                };
+
+                var matchedBank = allBanks.FirstOrDefault(b =>
+                    b.Bin == existing.BankCode ||
+                    b.ShortName.Equals(existing.BankName, StringComparison.OrdinalIgnoreCase) ||
+                    b.Code.Equals(existing.BankCode, StringComparison.OrdinalIgnoreCase));
+
+                bankSearchTerm = matchedBank != null
+                    ? $"{matchedBank.ShortName} ({matchedBank.Code})"
+                    : existing.BankName ?? "";
+            }
+            else
+            {
+                hasExistingAccount = false;
+                existingBankId = null;
+                showAccountNumber = true;
+                accountForm = new CreateCoachBankAccountDto { IsDefault = true };
+                bankSearchTerm = "";
+            }
+        }
+        catch (Exception)
+        {
+            errorMessage = "Could not load payout bank account right now. Please try again.";
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task HandleSaveAccount()
+    {
+        if (isSubmitting || isDeleting) return;
+
+        isSubmitting = true;
+        errorMessage = "";
+        successMessage = "";
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(accountForm.AccountNumber))
+            {
+                accountForm.AccountNumber = accountForm.AccountNumber.Replace(" ", "").Replace("-", "").Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(accountForm.AccountName))
+            {
+                accountForm.AccountName = accountForm.AccountName.Trim().ToUpperInvariant();
+            }
+
+            FitSocial.Client.Models.Common.ApiResponse<CoachBankAccountDto> response;
+
+            if (hasExistingAccount && existingBankId.HasValue)
+            {
+                response = await CoachService.UpdateBankAccountAsync(existingBankId.Value, accountForm);
+            }
+            else
+            {
+                response = await CoachService.AddBankAccountAsync(accountForm);
+            }
+
+            if (response.Success)
+            {
+                successMessage = hasExistingAccount ? "Bank account updated successfully!" : "Bank account added successfully!";
+                hasExistingAccount = true;
+                confirmingDelete = false;
+                showAccountNumber = false;
+                if (response.Data != null)
+                {
+                    existingBankId = response.Data.BankId;
+                    accountForm.BankName = response.Data.BankName ?? accountForm.BankName;
+                    accountForm.BankCode = response.Data.BankCode ?? accountForm.BankCode;
+                    accountForm.AccountName = response.Data.AccountName ?? accountForm.AccountName;
+                    accountForm.AccountNumber = response.Data.AccountNumber ?? accountForm.AccountNumber;
+                    accountForm.Branch = response.Data.Branch;
+                }
+            }
+            else
+            {
+                errorMessage = response.Message ?? "Failed to save bank account details.";
+            }
+        }
+        catch (Exception)
+        {
+            errorMessage = "An unexpected error occurred while saving your bank account. Please try again.";
+        }
+        finally
+        {
+            isSubmitting = false;
+        }
+    }
+
+    private async Task HandleDeleteAccount()
+    {
+        if (!existingBankId.HasValue || isDeleting || isSubmitting) return;
+
+        isDeleting = true;
+        errorMessage = "";
+        successMessage = "";
+
+        try
+        {
+            var response = await CoachService.DeleteBankAccountAsync(existingBankId.Value);
+            if (response.Success)
+            {
+                confirmingDelete = false;
+                await LoadBankAccountAsync();
+                successMessage = "Bank account deleted successfully.";
+            }
+            else
+            {
+                errorMessage = response.Message ?? "Failed to delete bank account.";
+            }
+        }
+        catch (Exception)
+        {
+            errorMessage = "An unexpected error occurred while deleting your bank account. Please try again.";
+        }
+        finally
+        {
+            isDeleting = false;
+        }
+    }
+}

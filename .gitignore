@@ -1,5 +1,5 @@
 # ==========================================
-# 🏋️ FitSocial - .gitignore
+#  FitSocial - .gitignore
 # .NET 8 (Clean Architecture Web API & Blazor WASM Frontend)
 # ==========================================
 
@@ -37,23 +37,35 @@
 # ------------------------------------------
 # 3. Environment, Secrets & Local Configs
 # ------------------------------------------
-**/*appsettings.local.json
-**/*appsettings.*.local.json
+# Chặn toàn bộ file appsettings (cả gốc và môi trường) trên Backend & Frontend
+**/appsettings.json
+**/appsettings.*.json
+**/*appsettings*.json
+**/secrets.json
+
+# Environment variables
 .env
+.env.*
 .env*.local
+
+# Certificates & Private Keys
 *.pfx
 *.pem
 *.key
 *.cer
+*.crt
+*.p12
 
 # ------------------------------------------
-# 4. Local Database Files
+# 4. Local Database Files & Backups
 # ------------------------------------------
 *.db
 *.db-shm
 *.db-wal
 *.mdf
 *.ldf
+*.bak
+*.sql.bak
 
 # ------------------------------------------
 # 5. OS & System Files
@@ -64,9 +76,12 @@ desktop.ini
 $RECYCLE.BIN/
 
 # ------------------------------------------
-# 6. Node / Web Legacy (nếu có công cụ frontend ngoài)
+# 6. Node / Web & Temporary Files
 # ------------------------------------------
 **/node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+*.zip
+*.rar
+*.7z

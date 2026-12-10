@@ -1,7 +1,7 @@
 <div class="top-row ps-3 pe-3 navbar navbar-dark d-flex align-items-center justify-content-between">
     <a class="navbar-brand d-flex align-items-center gap-2 fw-bold text-white text-decoration-none" href="">
         <span class="fs-4">🏋️</span>
-        <span class="fs-5 tracking-wide">FitSocial</span>
+        <span class="fs-5 tracking-wide">FitConnect</span>
     </a>
     <button title="Toggle navigation" class="navbar-toggler d-md-none" @onclick="ToggleNavMenu">
         <span class="navbar-toggler-icon"></span>
@@ -12,7 +12,7 @@
     <nav class="flex-column px-2 py-3">
         <!-- Menu chung cho mọi người dùng -->
         <div class="nav-item">
-            <NavLink class="nav-link px-3 py-2" href="" Match="NavLinkMatch.All">
+            <NavLink class="nav-link px-3 py-2" href="home" Match="NavLinkMatch.All">
                 <span class="nav-icon">🏠</span>
                 <span>Bảng tin</span>
             </NavLink>
@@ -24,37 +24,57 @@
             </NavLink>
         </div>
         <div class="nav-item">
-            <NavLink class="nav-link px-3 py-2" href="community">
-                <span class="nav-icon">👥</span>
-                <span>Cộng đồng</span>
-            </NavLink>
-        </div>
-        <div class="nav-item">
-            <NavLink class="nav-link px-3 py-2" href="profile">
+            <NavLink class="nav-link px-3 py-2" href="/profile">
                 <span class="nav-icon">👤</span>
                 <span>Trang cá nhân</span>
+            </NavLink>
+        </div>
+        <AuthorizeView Roles="TRAINEE,COACH">
+            <Authorized>
+                <div class="nav-item">
+                    <NavLink class="nav-link px-3 py-2" href="notifications">
+                        <span class="nav-icon">🔔</span>
+                        <span>Thông báo</span>
+                    </NavLink>
+                </div>
+            </Authorized>
+        </AuthorizeView>
+        <div class="nav-item">
+            <NavLink class="nav-link px-3 py-2" href="messages">
+                <span class="nav-icon">💬</span>
+                <span>Messages</span>
+              </NavLink>
+            <NavLink class="nav-link px-3 py-2" href="change-password">
+                <span class="nav-icon">🔑</span>
+                <span>Đổi mật khẩu</span>
             </NavLink>
         </div>
 
         <!-- Menu dành riêng cho Admin -->
         <AuthorizeView Roles="@AppRoles.Admin">
-            <div class="text-uppercase text-muted px-3 mt-3 mb-1" style="font-size: 0.7rem; letter-spacing: 1px;">Quản trị</div>
+            <div class="text-uppercase text-muted px-3 mt-3 mb-1" style="font-size: 0.7rem; letter-spacing: 1px;">Administration</div>
             <div class="nav-item">
-                <NavLink class="nav-link px-3 py-2" href="admin/users">
+                <NavLink class="nav-link px-3 py-2" href="admin" Match="NavLinkMatch.All">
                     <span class="nav-icon">🛡️</span>
-                    <span>Quản lý người dùng</span>
+                    <span>Admin Console</span>
                 </NavLink>
             </div>
             <div class="nav-item">
-                <NavLink class="nav-link px-3 py-2" href="admin/reports">
-                    <span class="nav-icon">📊</span>
-                    <span>Báo cáo hệ thống</span>
+                <NavLink class="nav-link px-3 py-2" href="admin/users">
+                    <span class="nav-icon">👤</span>
+                    <span>User Accounts</span>
+                </NavLink>
+            </div>
+            <div class="nav-item">
+                <NavLink class="nav-link px-3 py-2" href="admin/sports">
+                    <span class="nav-icon">🏋️</span>
+                    <span>Sport Categories</span>
                 </NavLink>
             </div>
         </AuthorizeView>
 
-        <!-- Menu dành riêng cho Huấn luyện viên (PT) -->
-        <AuthorizeView Roles="@AppRoles.PersonalTrainer">
+        <!-- Menu dành riêng cho Huấn luyện viên (Coach) -->
+        <AuthorizeView Roles="@AppRoles.Coach">
             <div class="text-uppercase text-muted px-3 mt-3 mb-1" style="font-size: 0.7rem; letter-spacing: 1px;">HLV (PT)</div>
             <div class="nav-item">
                 <NavLink class="nav-link px-3 py-2" href="pt/clients">
@@ -70,9 +90,9 @@
             </div>
         </AuthorizeView>
 
-        <!-- Menu dành riêng cho Chủ phòng Gym (GymOwner) -->
-        <AuthorizeView Roles="@AppRoles.GymOwner">
-            <div class="text-uppercase text-muted px-3 mt-3 mb-1" style="font-size: 0.7rem; letter-spacing: 1px;">Chủ phòng Gym</div>
+        <!-- Menu dành riêng cho Nhân viên (Staff) -->
+        <AuthorizeView Roles="@AppRoles.Staff">
+            <div class="text-uppercase text-muted px-3 mt-3 mb-1" style="font-size: 0.7rem; letter-spacing: 1px;">Nhân viên</div>
             <div class="nav-item">
                 <NavLink class="nav-link px-3 py-2" href="gym/facilities">
                     <span class="nav-icon">🏢</span>
@@ -87,13 +107,6 @@
             </div>
         </AuthorizeView>
 
-        <hr class="my-3 border-secondary opacity-25" />
-        <div class="nav-item">
-            <NavLink class="nav-link px-3 py-2" href="api-status">
-                <span class="nav-icon">⚡</span>
-                <span>Kiểm tra API & Roles</span>
-            </NavLink>
-        </div>
     </nav>
 </div>
 

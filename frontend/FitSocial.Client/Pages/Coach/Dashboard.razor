@@ -416,35 +416,34 @@
                             else
                             {
                                 int rank = 1;
-                                @foreach (var trainee in safeTrainees)
-                                {
-                                    <div class="flex items-center gap-4 p-3.5 hover:bg-white rounded-2xl transition-all duration-300 group border border-transparent hover:border-slate-100 hover:shadow-sm">
+                        @foreach (var trainee in safeTrainees)
+                        {
+                            <div class="flex items-start gap-3 p-3.5 hover:bg-white rounded-2xl transition-all duration-300 group border border-transparent hover:border-slate-100 hover:shadow-sm">
 
-                                        <!-- Avatar & Rank Crown -->
-                                        <div class="relative w-12 h-12 flex-shrink-0">
-                                            <div class="w-full h-full rounded-2xl bg-gradient-to-br from-slate-100 to-slate-200 border border-slate-200 flex items-center justify-center font-extrabold text-slate-600 text-lg shadow-inner group-hover:from-orange-50 group-hover:to-orange-100 transition-colors">
-                                                @(string.IsNullOrEmpty(trainee.TraineeName) ? "T" : trainee.TraineeName.FirstOrDefault())
-                                            </div>
-                                            @if (rank == 1)
-                                            {
-                                                <div class="absolute -top-2.5 -right-2 text-2xl filter drop-shadow-md animate-bounce" style="animation-duration: 2s;">👑</div>
-                                            }
-                                        </div>
-
-                                        <!-- Trainee Name & Orders -->
-                                        <div class="flex-1 min-w-0">
-                                            <h4 class="font-bold text-slate-800 truncate group-hover:text-[#FF5500] transition-colors">@trainee.TraineeName</h4>
-                                            <p class="text-xs font-semibold text-slate-400 mt-0.5">@trainee.TotalOrders Packages</p>
-                                        </div>
-
-                                        <!-- Total Spent Amount -->
-                                        <div class="text-right flex-shrink-0">
-                                            <div class="font-black text-slate-800 text-lg">@FormatCurrency(trainee.TotalSpent)</div>
-                                            <div class="text-[10px] uppercase font-bold text-emerald-500 tracking-wider">Total Spent</div>
-                                        </div>
+                                <!-- Avatar & Rank Crown -->
+                                <div class="relative w-11 h-11 flex-shrink-0">
+                                    <div class="w-full h-full rounded-2xl bg-gradient-to-br from-slate-100 to-slate-200 border border-slate-200 flex items-center justify-center font-extrabold text-slate-600 text-lg shadow-inner group-hover:from-orange-50 group-hover:to-orange-100 transition-colors">
+                                        @GetInitial(trainee.TraineeName)
                                     </div>
-                                    rank++;
-                                }
+                                    @if (rank == 1)
+                                    {
+                                        <div class="absolute -top-2.5 -right-2 text-2xl filter drop-shadow-md animate-bounce" style="animation-duration: 2s;">👑</div>
+                                    }
+                                </div>
+
+                                <!-- Name + Orders + Spent -->
+                                <div class="flex-1 min-w-0">
+                                    <h4 class="font-bold text-slate-800 truncate group-hover:text-[#FF5500] transition-colors">@DisplayName(trainee.TraineeName)</h4>
+                                    <p class="text-xs font-semibold text-slate-400 mt-0.5">@trainee.TotalOrders Packages</p>
+                                    <div class="mt-1 flex items-baseline gap-2 flex-wrap">
+                                        <span class="text-[9px] uppercase font-bold text-emerald-500 tracking-wider">Total Spent:</span>
+                                        <span class="font-black text-slate-800 text-sm">@FormatCurrency(trainee.TotalSpent)</span>
+                                     
+                                    </div>
+                                </div>
+                            </div>
+                            rank++;
+                        }
                             }
                         </div>
                     </div>
@@ -478,6 +477,14 @@
         Shell.Reset();
     }
 
+    private static string DisplayName(string? name) =>
+    string.IsNullOrWhiteSpace(name) ? "Unknown trainee" : name.Trim();
+
+    private static string GetInitial(string? name)
+    {
+        var trimmed = name?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? "T" : char.ToUpper(trimmed[0]).ToString();
+    }
     private async Task LoadMetricsAsync()
     {
         isLoading = true;

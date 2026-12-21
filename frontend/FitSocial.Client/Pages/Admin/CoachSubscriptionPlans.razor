@@ -89,7 +89,7 @@
                         <div class="px-6 py-5 overflow-y-auto space-y-4 flex-1">
                             <div>
                                 <label class="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Amount (VND) *</label>
-                                <input type="number" @bind="createAmount" class="toolbar-input" placeholder="e.g. 5000" min="0" />
+                                <input type="number" @bind="createAmount" class="toolbar-input" placeholder="e.g. 5000" min="1000" />
                             </div>
                             <div>
                                 <label class="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Description</label>
@@ -141,7 +141,7 @@
                         <div class="px-6 py-5 overflow-y-auto space-y-4 flex-1">
                             <div>
                                 <label class="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Amount (VND) *</label>
-                                <input type="number" @bind="editAmount" class="toolbar-input" placeholder="e.g. 5000" min="0" />
+                                <input type="number" @bind="editAmount" class="toolbar-input" placeholder="e.g. 5000" min="1000" />
                             </div>
                             <div>
                                 <label class="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Description *</label>
@@ -732,7 +732,7 @@
     {
         createError = null;
         if (createAmount == null) { createError = "Amount is required."; return; }
-        if (createAmount < 0) { createError = "Amount must be >= 0."; return; }
+        if (createAmount < 1000 || createAmount > 100000000) { createError = "Amount must be between 1000 and 100000000."; return; }
         if (createImageUrl != null && createImageUrl.Length > 2048) { createError = "Image URL must not exceed 2048 characters."; return; }
         if (createDescription != null && createDescription.Length > 500) { createError = "Description must not exceed 500 characters."; return; }
         isCreating = true;
@@ -836,7 +836,7 @@
         editError = null;
         if (editPlanId == Guid.Empty) { editError = "No plan selected."; return; }
         if (editAmount == null) { editError = "Amount is required."; return; }
-        if (editAmount < 0) { editError = "Amount must be >= 0."; return; }
+        if (editAmount < 1000 || editAmount > 100000000) { editError = "Amount must be between 1000 and 100000000."; return; }
         if (string.IsNullOrWhiteSpace(editDescription)) { editError = "Description is required."; return; }
         if (editDescription!.Length > 500) { editError = "Description must not exceed 500 characters."; return; }
         if (editImageUrl != null && editImageUrl.Length > 2048) { editError = "Image URL must not exceed 2048 characters."; return; }

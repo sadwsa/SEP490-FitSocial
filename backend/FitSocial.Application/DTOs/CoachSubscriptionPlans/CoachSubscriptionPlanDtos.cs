@@ -31,7 +31,7 @@ public class CreateCoachSubscriptionPlanDto
     public Guid? PriceId { get; set; }
 
     [Required]
-    [Range(0, 1000000000)]
+    [Range(1000, 100000000, ErrorMessage = "Amount must be between 1000 and 100000000.")]
     public decimal Amount { get; set; }
 
     [StringLength(10)]
@@ -54,7 +54,7 @@ public class CreateCoachSubscriptionPlanDto
 
 public class UpdateCoachSubscriptionPlanDto
 {
-    [Range(0, 1000000000)]
+    [Range(1000, 100000000, ErrorMessage = "Amount must be between 1000 and 100000000.")]
     public decimal? Amount { get; set; }
 
     [StringLength(10)]

@@ -1,5 +1,6 @@
 using CloudinaryDotNet;
 using CloudinaryDotNet.Actions;
+using FitSocial.API.Services;
 using FitSocial.Application.DTOs.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -22,15 +23,18 @@ public class UploadController : ControllerBase
     private readonly IConfiguration _configuration;
     private readonly ILogger<UploadController> _logger;
     private readonly Cloudinary? _cloudinary;
+    private readonly EkycSignedUrlService? _signer;
 
     public UploadController(
         IConfiguration configuration,
         ILogger<UploadController> logger,
-        Cloudinary? cloudinary = null)
+        Cloudinary? cloudinary = null,
+        EkycSignedUrlService? signer = null)
     {
         _configuration = configuration;
         _logger = logger;
         _cloudinary = cloudinary;
+        _signer = signer;
     }
 
     /// <summary>
@@ -471,17 +475,23 @@ public class UploadController : ControllerBase
     }
 
     /// <summary>
-    /// Generate a Signed URL (valid ~10 minutes) for an authenticated/private Cloudinary asset.
-    /// Per FitConnect spec: Backend must use Cloudinary SDK to create Signed URLs (5-15 min)
-    /// before sending to Frontend/Admin. DB only stores plain URL strings.
-    /// GET /api/upload/signed-url?publicId=fitsocial/credentials/xxx&amp;resourceType=image
+    /// Generate an expiring signed Cloudinary URL.
+    ///
+    /// Two calling styles are supported so old and new eKYC rows both keep working:
+    ///   1. ?url=https://res.cloudinary.com/.../image/upload/...  (legacy plain URL,
+    ///      or an already-signed URL) - delivery type is derived from the URL.
+    ///   2. ?publicId=...&amp;resourceType=image (explicit asset reference).
     /// </summary>
     [HttpGet("signed-url")]
     [AllowAnonymous]
-    public IActionResult GetSignedUrl([FromQuery] string publicId, [FromQuery] string resourceType = "image")
+    public IActionResult GetSignedUrl(
+        [FromQuery] string? url = null,
+        [FromQuery] string? publicId = null,
+        [FromQuery] string resourceType = "image",
+        [FromQuery] int expiryMinutes = EkycSignedUrlService.DefaultExpiryMinutes)
     {
-        if (string.IsNullOrWhiteSpace(publicId))
-            return BadRequest(ApiResponseDto<string>.Fail("publicId is required."));
+        if (string.IsNullOrWhiteSpace(url) && string.IsNullOrWhiteSpace(publicId))
+            return BadRequest(ApiResponseDto<string>.Fail("url or publicId is required."));
 
         var cloudName = _configuration["Cloudinary:CloudName"];
         var apiKey = _configuration["Cloudinary:ApiKey"];
@@ -492,21 +502,24 @@ public class UploadController : ControllerBase
         try
         {
             var cloudinary = _cloudinary ?? new Cloudinary(new Account(cloudName, apiKey, apiSecret));
-            // Signed authenticated URL (CloudinaryDotNet 1.27: Signed(true) generates expiring signature).
-            // Frontend should refresh every ~10 minutes (within 5-15 min spec).
+
             string signedUrl;
-            if (resourceType.Equals("raw", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(url))
             {
-                signedUrl = cloudinary.Api.Url.Signed(true).ResourceType("raw").Type("authenticated").BuildUrl(publicId);
-            }
-            else if (resourceType.Equals("video", StringComparison.OrdinalIgnoreCase))
-            {
-                signedUrl = cloudinary.Api.UrlVideoUp.Signed(true).Type("authenticated").BuildUrl(publicId);
+                if (_signer == null)
+                    return BadRequest(ApiResponseDto<string>.Fail("Signed URL generation is not configured."));
+
+                signedUrl = _signer.Sign(url, expiryMinutes)!;
             }
             else
             {
-                signedUrl = cloudinary.Api.UrlImgUp.Signed(true).Type("authenticated").BuildUrl(publicId);
+                signedUrl = resourceType.Equals("raw", StringComparison.OrdinalIgnoreCase)
+                    ? cloudinary.Api.Url.Secure(true).Signed(true).ResourceType("raw").Type("authenticated").BuildUrl(publicId!)
+                    : resourceType.Equals("video", StringComparison.OrdinalIgnoreCase)
+                        ? cloudinary.Api.UrlVideoUp.Secure(true).Signed(true).Type("authenticated").BuildUrl(publicId!)
+                        : cloudinary.Api.UrlImgUp.Secure(true).Signed(true).Type("authenticated").BuildUrl(publicId!);
             }
+
             return Ok(ApiResponseDto<string>.Ok(signedUrl, "Signed URL generated (refresh every ~10 minutes)."));
         }
         catch (Exception ex)

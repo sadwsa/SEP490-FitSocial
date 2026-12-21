@@ -1,3 +1,4 @@
+using FitSocial.API.Services;
 using FitSocial.Application.DTOs.Coach;
 using FitSocial.Application.DTOs.Coaches;
 using FitSocial.Application.DTOs.Common;
@@ -21,11 +22,38 @@ public class CoachesController : ControllerBase
 {
     private readonly ICoachService _coachService;
     private readonly ICoachBankAccountService _bankAccountService;
+    private readonly EkycSignedUrlService? _ekycSigner;
 
-    public CoachesController(ICoachService coachService, ICoachBankAccountService bankAccountService)
+    public CoachesController(
+        ICoachService coachService,
+        ICoachBankAccountService bankAccountService,
+        EkycSignedUrlService? ekycSigner = null)
     {
         _coachService = coachService;
         _bankAccountService = bankAccountService;
+        _ekycSigner = ekycSigner;
+    }
+
+    /// <summary>
+    /// Replace stored eKYC URLs with short-lived signed URLs before returning
+    /// them to the management portal. Both legacy public URLs and authenticated
+    /// URLs are handled; non-Cloudinary URLs are left untouched.
+    /// </summary>
+    private void SignEkycUrls(ApiResponseDto<CoachApplicationDetailDto> response)
+    {
+        var detail = response.Data;
+        if (detail == null || _ekycSigner == null) return;
+
+        detail.IdentityCardUrl = _ekycSigner.Sign(detail.IdentityCardUrl);
+        detail.LivePhotoUrls = detail.LivePhotoUrls.Select(u => _ekycSigner.Sign(u)!).ToList();
+
+        var ekyc = detail.Ekyc;
+        if (ekyc == null) return;
+
+        ekyc.FrontCardUrl = _ekycSigner.Sign(ekyc.FrontCardUrl);
+        ekyc.BackCardUrl = _ekycSigner.Sign(ekyc.BackCardUrl);
+        ekyc.FaceImageUrl = _ekycSigner.Sign(ekyc.FaceImageUrl);
+        ekyc.LivePhotoUrls = ekyc.LivePhotoUrls.Select(u => _ekycSigner.Sign(u)!).ToList();
     }
 
     /// <summary>
@@ -278,6 +306,7 @@ public class CoachesController : ControllerBase
         {
             return NotFound(result);
         }
+        SignEkycUrls(result);
         return Ok(result);
     }
 
@@ -306,6 +335,7 @@ public class CoachesController : ControllerBase
         {
             return BadRequest(result);
         }
+        SignEkycUrls(result);
         return Ok(result);
     }
 
@@ -334,6 +364,7 @@ public class CoachesController : ControllerBase
         {
             return BadRequest(result);
         }
+        SignEkycUrls(result);
         return Ok(result);
     }
 
@@ -365,6 +396,7 @@ public class CoachesController : ControllerBase
         {
             return BadRequest(result);
         }
+        SignEkycUrls(result);
         return Ok(result);
     }
     /// <summary>

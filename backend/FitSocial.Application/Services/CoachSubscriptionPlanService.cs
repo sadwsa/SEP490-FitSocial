@@ -59,6 +59,7 @@ public class CoachSubscriptionPlanService : ICoachSubscriptionPlanService
         {
             throw new ValidationException("Plan payload cannot be null.");
         }
+        ValidateAmount(dto.Amount);
 
         var now = DateTime.UtcNow;
         var plan = new CoachSubscriptionPlan
@@ -106,6 +107,8 @@ public class CoachSubscriptionPlanService : ICoachSubscriptionPlanService
         {
             throw new NotFoundException("Coach subscription plan not found.");
         }
+
+        ValidateAmount(dto.Amount);
 
         var oldValues = new
         {
@@ -205,6 +208,14 @@ public class CoachSubscriptionPlanService : ICoachSubscriptionPlanService
         catch
         {
             // Audit log failure is non-fatal - the business operation already succeeded.
+        }
+    }
+
+    private static void ValidateAmount(decimal? amount)
+    {
+        if (amount.HasValue && (amount.Value < 1000 || amount.Value > 100000000))
+        {
+            throw new ValidationException("Amount must be between 1000 and 100000000.");
         }
     }
 

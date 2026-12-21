@@ -112,6 +112,10 @@ public class SystemOperationsService : ISystemOperationsService
         {
             return ApiResponseDto<CoachSubscriptionPlanDto>.Fail("Subscription plan data is required.");
         }
+        if (dto.Amount < 1000 || dto.Amount > 100000000)
+        {
+            return ApiResponseDto<CoachSubscriptionPlanDto>.Fail("Amount must be between 1000 and 100000000.");
+        }
 
         try
         {
@@ -191,8 +195,8 @@ public class SystemOperationsService : ISystemOperationsService
             if (plan == null)
                 return ApiResponseDto<CoachSubscriptionPlanDto>.Fail("Subscription plan not found.");
 
-            if (!dto.Amount.HasValue || dto.Amount.Value < 0)
-                return ApiResponseDto<CoachSubscriptionPlanDto>.Fail("Amount must be >= 0.");
+            if (!dto.Amount.HasValue || dto.Amount.Value < 1000 || dto.Amount.Value > 100000000)
+                return ApiResponseDto<CoachSubscriptionPlanDto>.Fail("Amount must be between 1000 and 100000000.");
             if (string.IsNullOrWhiteSpace(dto.Description))
                 return ApiResponseDto<CoachSubscriptionPlanDto>.Fail("Description is required.");
 

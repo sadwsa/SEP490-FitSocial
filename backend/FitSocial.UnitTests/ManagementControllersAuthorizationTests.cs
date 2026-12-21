@@ -336,4 +336,29 @@ public class ManagementControllersAuthorizationTests
         Assert.NotNull(httpDeleteClear);
         Assert.Equal("clear", httpDeleteClear.Template);
     }
+
+    [Fact]
+    public void CoachSubscriptionPlansController_CrudEndpoints_RequireStaffOrAdmin()
+    {
+        // Both the legacy api/CoachSubscriptionPlans endpoints and the
+        // api/system-operations endpoints must allow Staff and Admin to
+        // create/update/delete coach subscription plans.
+        var crudMethods = new[] { "CreatePlan", "UpdatePlan", "DeletePlan" };
+        foreach (var methodName in crudMethods)
+        {
+            var method = typeof(CoachSubscriptionPlansController).GetMethod(methodName);
+            Assert.NotNull(method);
+
+            var methodAuth = method.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true)
+                .Cast<AuthorizeAttribute>()
+                .FirstOrDefault();
+
+            Assert.NotNull(methodAuth);
+            Assert.NotNull(methodAuth.Roles);
+            Assert.Contains(RoleConstants.Staff, methodAuth.Roles);
+            Assert.Contains(RoleConstants.Admin, methodAuth.Roles);
+            Assert.DoesNotContain(RoleConstants.Trainee, methodAuth.Roles);
+            Assert.DoesNotContain(RoleConstants.Coach, methodAuth.Roles);
+        }
+    }
 }

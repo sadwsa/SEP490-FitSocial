@@ -162,11 +162,19 @@ public class RefundRequestService : IRefundRequestService
         int unperformedSessions = Math.Max(0, totalSessions - completedSessions);
 
         // 3. Determine Plan Sent and Plan Created status
-        bool isPlanSent = plan != null && (plan.PublishedAt.HasValue ||
+        // bool isPlanSent = plan != null && (plan.PublishedAt.HasValue ||
+        //     string.Equals(plan.Status, "PUBLISHED", StringComparison.OrdinalIgnoreCase) ||
+        //     string.Equals(plan.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase));
+        // 3. Determine Plan Sent and Plan Created status
+        bool hasExercises = plan?.TrainingPlanExercises != null && plan.TrainingPlanExercises.Any();
+        bool isPlanSent = plan != null && hasExercises && (plan.PublishedAt.HasValue ||
             string.Equals(plan.Status, "PUBLISHED", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(plan.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase));
 
-        bool isPlanCreated = isPlanSent || (plan != null && plan.TrainingPlanExercises != null && plan.TrainingPlanExercises.Any());
+        bool isPlanCreated = isPlanSent || hasExercises;
+        
+
+        // bool isPlanCreated = isPlanSent || (plan != null && plan.TrainingPlanExercises != null && plan.TrainingPlanExercises.Any());
 
         // 4. Check 7-day policy window (anchored to asOfUtc when evaluating an existing request)
         var referenceTime = asOfUtc.HasValue
@@ -842,7 +850,7 @@ public class RefundRequestService : IRefundRequestService
                 CreatedTransfer? transferResult = null;
                 try
                 {
-                    transferResult = await _bankTransferGateway.CreateTransferAsync(transferReq, cancellationToken);
+                    transferResult = await ExecuteRefundTransferAsync(transferReq, cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -850,10 +858,28 @@ public class RefundRequestService : IRefundRequestService
                     disbursementError = ex.Message;
                 }
 
-                if (disbursementSuccess && (transferResult == null || !transferResult.Created || (!transferResult.Succeeded && !string.IsNullOrWhiteSpace(transferResult.FailureReason))))
+                if (disbursementSuccess && (transferResult == null || !transferResult.Created || !transferResult.Succeeded))
                 {
                     disbursementSuccess = false;
-                    disbursementError = transferResult?.FailureReason ?? "Transaction was not successful";
+                    if (transferResult != null && transferResult.Created)
+                    {
+                        if (!string.IsNullOrWhiteSpace(transferResult.TransactionRef))
+                        {
+                            txRef = transferResult.TransactionRef;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(transferResult.GatewayRef))
+                        {
+                            txRef = transferResult.GatewayRef;
+                        }
+
+                        disbursementError = !string.IsNullOrWhiteSpace(transferResult.FailureReason)
+                            ? transferResult.FailureReason
+                            : $"PayOS accepted the transfer (Ref: {txRef}, State: {transferResult.State ?? "Processing"}), waiting for bank settlement. Please click Retry later to verify — no duplicate transfer will be created.";
+                    }
+                    else
+                    {
+                        disbursementError = transferResult?.FailureReason ?? "Transaction was not successful";
+                    }
                 }
                 else if (disbursementSuccess && transferResult != null)
                 {
@@ -864,6 +890,39 @@ public class RefundRequestService : IRefundRequestService
                     else if (!string.IsNullOrWhiteSpace(transferResult.GatewayRef))
                     {
                         txRef = transferResult.GatewayRef;
+                    }
+                }
+
+                // Reconcile with gateway if CreateTransferAsync failed/timed out/did not settle yet:
+                // Only mark APPROVED when PayOS explicitly confirms Succeeded; if Processing, record the gateway ref and keep DISBURSEMENT_FAILED.
+                if (!disbursementSuccess && (transferResult == null || !transferResult.Created))
+                {
+                    var existingTransfer = await TryFindExistingTransferAsync(txRef, cancellationToken);
+                    if (IsSucceededTransferStatus(existingTransfer))
+                    {
+                        disbursementSuccess = true;
+                        disbursementError = null;
+                        if (!string.IsNullOrWhiteSpace(existingTransfer!.TransactionRef))
+                        {
+                            txRef = existingTransfer.TransactionRef;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(existingTransfer.GatewayRef))
+                        {
+                            txRef = existingTransfer.GatewayRef;
+                        }
+                    }
+                    else if (IsPendingTransferStatus(existingTransfer))
+                    {
+                        if (!string.IsNullOrWhiteSpace(existingTransfer!.TransactionRef))
+                        {
+                            txRef = existingTransfer.TransactionRef;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(existingTransfer.GatewayRef))
+                        {
+                            txRef = existingTransfer.GatewayRef;
+                        }
+
+                        disbursementError = $"PayOS accepted the transfer (Ref: {txRef}, State: {existingTransfer.State ?? "Processing"}), waiting for bank settlement. Please click Retry later to verify — no duplicate transfer will be created.";
                     }
                 }
             }
@@ -1211,49 +1270,141 @@ public class RefundRequestService : IRefundRequestService
             }
         }
 
-        var txRef = !string.IsNullOrWhiteSpace(item.RefundTransactionRef)
-            ? item.RefundTransactionRef
+        var existingRef = !string.IsNullOrWhiteSpace(item.RefundTransactionRef)
+            ? item.RefundTransactionRef.Trim()
             : $"RF{item.RefundRequestId:N}"[..18].ToUpperInvariant();
 
+        var txRef = existingRef;
         bool retrySuccess = true;
         string? retryError = null;
+        bool reconciledExisting = false;
 
         if (_bankTransferGateway != null && bank != null && approvedAmount > 0)
         {
-            var transferReq = new BankTransferRequest(
-                BankCode: bank.BankCode ?? string.Empty,
-                AccountNumber: plainAccountNumber,
-                AccountName: bank.AccountName ?? string.Empty,
-                Amount: approvedAmount,
-                Currency: "VND",
-                Description: $"RETRY REFUND ORD {order.OrderId.ToString("N")[..8].ToUpperInvariant()}",
-                Reference: txRef);
-
-            CreatedTransfer? transferResult = null;
-            try
+            // Step 1: Check whether PayOS already accepted/settled a payout for the previous reference.
+            // - Succeeded => reconcile and mark APPROVED without creating a duplicate transfer.
+            // - Processing => keep DISBURSEMENT_FAILED and tell staff to wait (never mark APPROVED before money settles, never create a duplicate).
+            // - Not found or Failed/Cancelled/Reversed => safe to create a fresh transfer with a new reference.
+            var existingTransfer = await TryFindExistingTransferAsync(existingRef, cancellationToken);
+            if (IsSucceededTransferStatus(existingTransfer))
             {
-                transferResult = await _bankTransferGateway.CreateTransferAsync(transferReq, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                retrySuccess = false;
-                retryError = ex.Message;
-            }
-
-            if (retrySuccess && (transferResult == null || !transferResult.Created || (!transferResult.Succeeded && !string.IsNullOrWhiteSpace(transferResult.FailureReason))))
-            {
-                retrySuccess = false;
-                retryError = transferResult?.FailureReason ?? "Transaction was not successful";
-            }
-            else if (retrySuccess && transferResult != null)
-            {
-                if (!string.IsNullOrWhiteSpace(transferResult.TransactionRef))
+                reconciledExisting = true;
+                retrySuccess = true;
+                if (!string.IsNullOrWhiteSpace(existingTransfer!.TransactionRef))
                 {
-                    txRef = transferResult.TransactionRef;
+                    txRef = existingTransfer.TransactionRef;
                 }
-                else if (!string.IsNullOrWhiteSpace(transferResult.GatewayRef))
+                else if (!string.IsNullOrWhiteSpace(existingTransfer.GatewayRef))
                 {
-                    txRef = transferResult.GatewayRef;
+                    txRef = existingTransfer.GatewayRef;
+                }
+            }
+            else if (IsPendingTransferStatus(existingTransfer))
+            {
+                retrySuccess = false;
+                if (!string.IsNullOrWhiteSpace(existingTransfer!.TransactionRef))
+                {
+                    txRef = existingTransfer.TransactionRef;
+                }
+                else if (!string.IsNullOrWhiteSpace(existingTransfer.GatewayRef))
+                {
+                    txRef = existingTransfer.GatewayRef;
+                }
+
+                retryError = $"PayOS is still processing the existing transfer (Ref: {txRef}, State: {existingTransfer.State ?? "Processing"}). Funds have not settled yet — please wait and click Retry later to verify (no duplicate transfer was created).";
+            }
+            else
+            {
+                // Step 2: Previous transfer was not created on PayOS or explicitly failed/cancelled/reversed.
+                // Generate a fresh reference/idempotency key so PayOS will not reject with "Idempotency key đã tồn tại".
+                txRef = BuildRetryTransactionRef(item.RefundRequestId);
+
+                var transferReq = new BankTransferRequest(
+                    BankCode: bank.BankCode ?? string.Empty,
+                    AccountNumber: plainAccountNumber,
+                    AccountName: bank.AccountName ?? string.Empty,
+                    Amount: approvedAmount,
+                    Currency: "VND",
+                    Description: $"RETRY REFUND ORD {order.OrderId.ToString("N")[..8].ToUpperInvariant()}",
+                    Reference: txRef);
+
+                CreatedTransfer? transferResult = null;
+                try
+                {
+                    transferResult = await ExecuteRefundTransferAsync(transferReq, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    retrySuccess = false;
+                    retryError = ex.Message;
+                }
+
+                if (retrySuccess && (transferResult == null || !transferResult.Created || !transferResult.Succeeded))
+                {
+                    retrySuccess = false;
+                    if (transferResult != null && transferResult.Created)
+                    {
+                        if (!string.IsNullOrWhiteSpace(transferResult.TransactionRef))
+                        {
+                            txRef = transferResult.TransactionRef;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(transferResult.GatewayRef))
+                        {
+                            txRef = transferResult.GatewayRef;
+                        }
+
+                        retryError = !string.IsNullOrWhiteSpace(transferResult.FailureReason)
+                            ? transferResult.FailureReason
+                            : $"PayOS accepted the transfer (Ref: {txRef}, State: {transferResult.State ?? "Processing"}), but the bank has not settled the funds yet. Please click Retry later to verify — no duplicate transfer will be created.";
+                    }
+                    else
+                    {
+                        retryError = transferResult?.FailureReason ?? "Transaction was not successful";
+                    }
+                }
+                else if (retrySuccess && transferResult != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(transferResult.TransactionRef))
+                    {
+                        txRef = transferResult.TransactionRef;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(transferResult.GatewayRef))
+                    {
+                        txRef = transferResult.GatewayRef;
+                    }
+                }
+
+                // Step 3: Post-call reconciliation if CreateRefundTransferAsync failed/timed out before returning Created=true.
+                if (!retrySuccess && (transferResult == null || !transferResult.Created))
+                {
+                    var createdAfterRetry = await TryFindExistingTransferAsync(txRef, cancellationToken);
+                    if (IsSucceededTransferStatus(createdAfterRetry))
+                    {
+                        reconciledExisting = true;
+                        retrySuccess = true;
+                        retryError = null;
+                        if (!string.IsNullOrWhiteSpace(createdAfterRetry!.TransactionRef))
+                        {
+                            txRef = createdAfterRetry.TransactionRef;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(createdAfterRetry.GatewayRef))
+                        {
+                            txRef = createdAfterRetry.GatewayRef;
+                        }
+                    }
+                    else if (IsPendingTransferStatus(createdAfterRetry))
+                    {
+                        if (!string.IsNullOrWhiteSpace(createdAfterRetry!.TransactionRef))
+                        {
+                            txRef = createdAfterRetry.TransactionRef;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(createdAfterRetry.GatewayRef))
+                        {
+                            txRef = createdAfterRetry.GatewayRef;
+                        }
+
+                        retryError = $"PayOS accepted the transfer (Ref: {txRef}, State: {createdAfterRetry.State ?? "Processing"}), but the bank has not settled the funds yet. Please click Retry later to verify — no duplicate transfer will be created.";
+                    }
                 }
             }
         }
@@ -1265,6 +1416,7 @@ public class RefundRequestService : IRefundRequestService
             await _unitOfWork.BeginTransactionAsync(cancellationToken);
             try
             {
+                item.RefundTransactionRef = txRef;
                 item.StaffNote = string.IsNullOrWhiteSpace(item.StaffNote)
                     ? $"[Retry disbursement failed at {now:dd/MM/yyyy HH:mm}: {retryError}]"
                     : $"{item.StaffNote}\n[Retry disbursement failed at {now:dd/MM/yyyy HH:mm}: {retryError}]";
@@ -1286,9 +1438,12 @@ public class RefundRequestService : IRefundRequestService
             item.RefundTransactionRef = txRef;
             item.RefundedAt = now;
             item.UpdatedAt = now;
+            var retryNote = reconciledExisting
+                ? $"[Bank transfer reconciled with existing PayOS payout at {now:dd/MM/yyyy HH:mm} - Ref: {txRef}]"
+                : $"[Bank transfer retry succeeded at {now:dd/MM/yyyy HH:mm} - Ref: {txRef}]";
             item.StaffNote = string.IsNullOrWhiteSpace(item.StaffNote)
-                ? $"[Bank transfer retry succeeded at {now:dd/MM/yyyy HH:mm} - Ref: {txRef}]"
-                : $"{item.StaffNote}\n[Bank transfer retry succeeded at {now:dd/MM/yyyy HH:mm} - Ref: {txRef}]";
+                ? retryNote
+                : $"{item.StaffNote}\n{retryNote}";
 
             order.OrderStatus = PaymentConstants.OrderStatusRefunded;
             var payment = item.Payment ?? order.Payments?.FirstOrDefault();
@@ -1850,6 +2005,77 @@ public class RefundRequestService : IRefundRequestService
         </div>";
 
         return (traineeEmail, subject, body);
+    }
+
+    private Task<CreatedTransfer> ExecuteRefundTransferAsync(
+        BankTransferRequest request,
+        CancellationToken cancellationToken)
+    {
+        return _bankTransferGateway is IRefundBankTransferGateway refundGateway
+            ? refundGateway.CreateRefundTransferAsync(request, cancellationToken)
+            : _bankTransferGateway!.CreateTransferAsync(request, cancellationToken);
+    }
+
+    private async Task<BankTransferStatus?> TryFindExistingTransferAsync(
+        string? reference,
+        CancellationToken cancellationToken)
+    {
+        if (_bankTransferGateway == null || string.IsNullOrWhiteSpace(reference))
+        {
+            return null;
+        }
+
+        var trimmed = reference.Trim();
+        if (trimmed.StartsWith("batch_", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var byId = await _bankTransferGateway.GetTransferStatusAsync(trimmed, cancellationToken);
+                if (byId != null && byId.Found)
+                {
+                    return byId;
+                }
+            }
+            catch
+            {
+                // Best-effort lookup
+            }
+        }
+
+        try
+        {
+            var byRef = await _bankTransferGateway.FindTransferByReferenceAsync(trimmed, cancellationToken);
+            if (byRef != null && byRef.Found)
+            {
+                return byRef;
+            }
+        }
+        catch
+        {
+            // Best-effort lookup
+        }
+
+        return null;
+    }
+
+    private static bool IsSucceededTransferStatus(BankTransferStatus? status)
+    {
+        return status != null && status.Found && status.Succeeded;
+    }
+
+    private static bool IsPendingTransferStatus(BankTransferStatus? status)
+    {
+        return status != null
+            && status.Found
+            && !status.Succeeded
+            && string.IsNullOrWhiteSpace(status.FailureReason);
+    }
+
+    private static string BuildRetryTransactionRef(Guid refundRequestId)
+    {
+        var prefix = $"RF{refundRequestId:N}"[..12].ToUpperInvariant();
+        var suffix = $"{DateTimeOffset.UtcNow:MMddHHmmss}{Random.Shared.Next(100, 999)}";
+        return $"{prefix}R{suffix}";
     }
 }
 

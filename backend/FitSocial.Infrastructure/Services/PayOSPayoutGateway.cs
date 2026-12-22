@@ -5,7 +5,7 @@ using PayOS.Models.V1.Payouts;
 
 namespace FitSocial.Infrastructure.Services;
 
-public class PayOSPayoutGateway : IBankTransferGateway
+public class PayOSPayoutGateway : IRefundBankTransferGateway
 {
     private readonly IConfiguration _configuration;
     private readonly IPaymentGatewayCredentialProvider _credentials;
@@ -357,5 +357,182 @@ public class PayOSPayoutGateway : IBankTransferGateway
                 $"PayOS payout rejected: {api.ErrorDescription}",
             _ => $"PayOS payout rejected: {ex.Message}",
         };
+    }
+
+    public async Task<CreatedTransfer> CreateRefundTransferAsync(BankTransferRequest request, CancellationToken cancellationToken = default)
+    {
+        var bin = ResolveBin(request.BankCode);
+        if (bin == null)
+        {
+            return new CreatedTransfer(false, null, false, null,
+                $"Unsupported bank code '{request.BankCode}'. Update the coach bank account with a valid code.", null);
+        }
+
+        if (string.IsNullOrWhiteSpace(request.AccountNumber) || request.Amount <= 0)
+        {
+            return new CreatedTransfer(false, null, false, null,
+                "Beneficiary account rejected: invalid account number or amount.", null);
+        }
+
+        GatewayCredentials creds;
+        try
+        {
+            creds = await ResolveRefundCredentialsAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            return new CreatedTransfer(false, null, false, null, ex.Message, null);
+        }
+
+        var referenceId = string.IsNullOrWhiteSpace(request.Reference)
+            ? $"FSPO{DateTimeOffset.UtcNow:yyMMddHHmmss}{Random.Shared.Next(100, 999)}"
+            : request.Reference.Trim();
+        var amount = (long)Math.Round(request.Amount);
+
+        // Fast balance check (5s timeout, no retries) so a degraded balance API never blocks refund for minutes.
+        var balanceError = await CheckRefundBalanceFastAsync(creds, amount, cancellationToken);
+        if (balanceError != null)
+        {
+            return new CreatedTransfer(false, null, false, null, balanceError, null);
+        }
+
+        var payoutRequest = new PayoutRequest
+        {
+            ReferenceId = referenceId,
+            Amount = amount,
+            Description = request.Description,
+            ToBin = bin,
+            ToAccountNumber = request.AccountNumber.Trim(),
+            Category = null
+        };
+
+        // MaxRetries = 0 prevents PayOS SDK from auto-retrying POST /v1/payouts with the same x-idempotency-key
+        // after a 503/timeout (which would otherwise fail with "Idempotency key đã tồn tại").
+        var (createClient, createHttp) = CreateRefundClient(creds, timeoutMs: 20000, maxRetries: 0);
+        Payout payout;
+        try
+        {
+            payout = await createClient.Payouts.CreateAsync(payoutRequest, referenceId);
+        }
+        catch (Exception ex)
+        {
+            var existing = await FindRefundTransferByReferenceFastAsync(creds, referenceId);
+            if (existing != null && existing.Found)
+            {
+                if (existing.Succeeded)
+                {
+                    return new CreatedTransfer(true, existing.GatewayRef, true, existing.State, null, existing.TransactionRef);
+                }
+
+                if (!string.IsNullOrWhiteSpace(existing.FailureReason))
+                {
+                    return new CreatedTransfer(false, existing.GatewayRef, false, existing.State, existing.FailureReason, existing.TransactionRef);
+                }
+
+                return new CreatedTransfer(true, existing.GatewayRef, false, existing.State, null, existing.TransactionRef);
+            }
+
+            return new CreatedTransfer(false, null, false, null, MapPayOSException(ex, amount), null);
+        }
+        finally
+        {
+            createClient.Dispose();
+            createHttp.Dispose();
+        }
+
+        var tx = payout.Transactions?.FirstOrDefault();
+        var succeeded = tx != null && tx.State == PayoutTransactionState.Succeeded;
+        return new CreatedTransfer(
+            true,
+            payout.Id,
+            succeeded,
+            tx?.State.ToString() ?? payout.ApprovalState.ToString(),
+            succeeded ? null : (!string.IsNullOrWhiteSpace(tx?.ErrorMessage) ? tx.ErrorMessage : null),
+            payout.Id);
+    }
+
+    private async Task<GatewayCredentials> ResolveRefundCredentialsAsync(CancellationToken cancellationToken)
+    {
+        if (_credentials != null)
+        {
+            var dbCreds = await _credentials.GetPayoutCredentialsAsync(cancellationToken);
+            if (dbCreds != null)
+            {
+                return dbCreds;
+            }
+        }
+
+        var clientId = _configuration["PayOS:PayoutClientId"] ?? _configuration["PayOS:ClientId"];
+        var apiKey = _configuration["PayOS:PayoutApiKey"] ?? _configuration["PayOS:ApiKey"];
+        var checksumKey = _configuration["PayOS:PayoutChecksumKey"] ?? _configuration["PayOS:ChecksumKey"];
+
+        if (string.IsNullOrWhiteSpace(clientId) ||
+            string.IsNullOrWhiteSpace(apiKey) ||
+            string.IsNullOrWhiteSpace(checksumKey))
+        {
+            throw new InvalidOperationException("PayOS payout is not configured on the server.");
+        }
+
+        return new GatewayCredentials(clientId, apiKey, checksumKey, null);
+    }
+
+    private static (PayOSClient Client, HttpClient Http) CreateRefundClient(
+        GatewayCredentials creds, int timeoutMs, int maxRetries)
+    {
+        var http = CreateIPv4HttpClient();
+        http.Timeout = TimeSpan.FromMilliseconds(timeoutMs);
+        var client = new PayOSClient(new PayOSOptions
+        {
+            ClientId = creds.ClientId,
+            ApiKey = creds.ApiKey,
+            ChecksumKey = creds.ChecksumKey,
+            HttpClient = http,
+            TimeoutMs = timeoutMs,
+            MaxRetries = maxRetries
+        });
+        return (client, http);
+    }
+
+    private static async Task<string?> CheckRefundBalanceFastAsync(
+        GatewayCredentials creds, long amount, CancellationToken cancellationToken)
+    {
+        var (client, http) = CreateRefundClient(creds, timeoutMs: 5000, maxRetries: 0);
+        try
+        {
+            return await CheckBalanceAsync(client, amount, cancellationToken);
+        }
+        finally
+        {
+            client.Dispose();
+            http.Dispose();
+        }
+    }
+
+    private static async Task<BankTransferStatus?> FindRefundTransferByReferenceFastAsync(
+        GatewayCredentials creds, string referenceId)
+    {
+        if (string.IsNullOrWhiteSpace(referenceId))
+        {
+            return null;
+        }
+
+        var (client, http) = CreateRefundClient(creds, timeoutMs: 10000, maxRetries: 0);
+        try
+        {
+            var page = await client.Payouts.ListAsync(
+                new GetPayoutListParam { ReferenceId = referenceId.Trim(), Limit = 5 });
+            var payout = page?.Data?.FirstOrDefault(p => string.Equals(p.ReferenceId, referenceId.Trim(), StringComparison.OrdinalIgnoreCase))
+                ?? page?.Data?.FirstOrDefault();
+            return payout == null ? null : MapStatus(payout);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            client.Dispose();
+            http.Dispose();
+        }
     }
 }

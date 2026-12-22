@@ -35,3 +35,8 @@ public interface IBankTransferGateway
 
     Task<BankTransferStatus?> FindTransferByReferenceAsync(string referenceId, CancellationToken cancellationToken = default);
 }
+
+public interface IRefundBankTransferGateway : IBankTransferGateway
+{
+    Task<CreatedTransfer> CreateRefundTransferAsync(BankTransferRequest request, CancellationToken cancellationToken = default);
+}

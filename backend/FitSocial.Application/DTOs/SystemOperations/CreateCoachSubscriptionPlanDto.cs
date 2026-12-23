@@ -5,7 +5,7 @@ namespace FitSocial.Application.DTOs.SystemOperations;
 public class CreateCoachSubscriptionPlanDto
 {
     [Required(ErrorMessage = "Amount is required.")]
-    [Range(0, 100000000, ErrorMessage = "Amount must be between 0 and 100,000,000.")]
+    [Range(1000, 100000000, ErrorMessage = "Amount must be between 1000 and 100000000.")]
     public decimal Amount { get; set; }
 
     [StringLength(10, ErrorMessage = "Currency must not exceed 10 characters.")]

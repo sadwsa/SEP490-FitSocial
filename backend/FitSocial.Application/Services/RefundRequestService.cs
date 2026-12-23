@@ -162,11 +162,12 @@ public class RefundRequestService : IRefundRequestService
         int unperformedSessions = Math.Max(0, totalSessions - completedSessions);
 
         // 3. Determine Plan Sent and Plan Created status
-        bool isPlanSent = plan != null && (plan.PublishedAt.HasValue ||
+        bool hasExercises = plan?.TrainingPlanExercises != null && plan.TrainingPlanExercises.Any();
+        bool isPlanSent = plan != null && hasExercises && (plan.PublishedAt.HasValue ||
             string.Equals(plan.Status, "PUBLISHED", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(plan.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase));
 
-        bool isPlanCreated = isPlanSent || (plan != null && plan.TrainingPlanExercises != null && plan.TrainingPlanExercises.Any());
+        bool isPlanCreated = isPlanSent || hasExercises;
 
         // 4. Check 7-day policy window (anchored to asOfUtc when evaluating an existing request)
         var referenceTime = asOfUtc.HasValue
@@ -713,441 +714,441 @@ public class RefundRequestService : IRefundRequestService
 
         // LEVEL 1 Concurrency Snapshot: Validation and gateway execution
         var item = await _refundRequestRepository.GetByIdWithDetailsAsync(id, cancellationToken);
-            if (item == null)
+        if (item == null)
+        {
+            throw new NotFoundException("Refund request not found.");
+        }
+
+        var currentStatus = item.Status?.Trim().ToUpperInvariant();
+        if (currentStatus != "PENDING" && currentStatus != "IN_REVIEW")
+        {
+            throw new ValidationException($"This refund request has already been processed with status '{item.Status}'.");
+        }
+
+        var order = item.Order;
+        if (order == null)
+        {
+            order = await _orderRepository.GetOrderByIdWithDetailsAsync(item.OrderId, cancellationToken);
+        }
+
+        if (order == null)
+        {
+            throw new NotFoundException("Associated order not found.");
+        }
+
+        if (string.Equals(order.OrderStatus, PaymentConstants.OrderStatusRefunded, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BusinessException("This order has already been refunded.");
+        }
+
+        // Mutual Consistency: Check coach payout status
+        var isAlreadyPaidOut = order.PayoutItems.Any(pi =>
+            pi.Payout != null && string.Equals(pi.Payout.Status, PayoutConstants.StatusProcessed, StringComparison.OrdinalIgnoreCase));
+        if (isAlreadyPaidOut)
+        {
+            throw new BusinessException("This transaction is no longer eligible for refund because the payout to the coach has already been processed.");
+        }
+
+        // Check Payment state
+        var payment = item.Payment
+                      ?? order.Payments?.FirstOrDefault(p => p.PaymentId == item.PaymentId)
+                      ?? order.Payments?.FirstOrDefault();
+
+        if (payment != null && string.Equals(payment.Status, PaymentConstants.PaymentStatusRefunded, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BusinessException("This payment has already been refunded.");
+        }
+
+        // Evaluate 3-case policy at the time the request was submitted
+        var calc = await EvaluateRefundPolicyCoreAsync(
+            order,
+            item.Reason,
+            dto?.BankAccountId,
+            cancellationToken,
+            asOfUtc: item.RequestedAt ?? item.CreatedAt);
+
+        var snapshotAmount = item.RequestedAmount ?? order.TotalAmount ?? 0;
+        var maxOrderAmount = order.TotalAmount ?? snapshotAmount;
+
+        if (dto?.ApprovedAmount is > 0 && dto.ApprovedAmount.Value > maxOrderAmount)
+        {
+            throw new ValidationException($"Approved amount ({dto.ApprovedAmount.Value:N0} VND) cannot exceed the original paid amount ({order.TotalAmount:N0} VND).");
+        }
+
+        if (!calc.IsEligible || calc.TraineeRefundAmount <= 0)
+        {
+            throw new BusinessException(calc.IneligibleReason ?? "This refund request does not qualify under the 3-case refund policy and cannot be approved. Please reject it instead.");
+        }
+
+        if (calc.RefundCase == "CASE_3" && ParseEvidenceUrls(item.EvidenceUrls).Count == 0)
+        {
+            throw new BusinessException("Case 3 (coach late schedule) requires image evidence before approval. Please reject this request if no valid evidence was provided.");
+        }
+
+        if (dto?.ApprovedAmount is > 0 && dto.ApprovedAmount.Value != calc.TraineeRefundAmount)
+        {
+            throw new ValidationException($"Approved amount ({dto.ApprovedAmount.Value:N0} VND) does not match the 3-case refund policy calculation ({calc.TraineeRefundAmount:N0} VND for {calc.RefundCase}).");
+        }
+
+        var approvedAmount = calc.TraineeRefundAmount;
+
+        // Payout Bank Account for Trainee
+        CoachBankAccount? bank = null;
+        string plainAccountNumber = string.Empty;
+        if (_bankAccountRepository != null)
+        {
+            var targetBankId = dto?.BankAccountId ?? calc.TargetBankAccountId;
+            var banks = await _bankAccountRepository.ListActiveByCoachIdAsync(item.RequestedBy, cancellationToken);
+            bank = (targetBankId.HasValue ? banks.FirstOrDefault(b => b.BankId == targetBankId.Value) : null)
+                   ?? banks.FirstOrDefault(b => b.IsDefault == true)
+                   ?? banks.FirstOrDefault();
+
+            if (bank == null)
             {
-                throw new NotFoundException("Refund request not found.");
+                throw new BusinessException("The trainee has not configured a payout bank account. Please ask the trainee to add a bank account under Payout Account before approving the refund.");
             }
 
-            var currentStatus = item.Status?.Trim().ToUpperInvariant();
-            if (currentStatus != "PENDING" && currentStatus != "IN_REVIEW")
+            if (_encryptionService != null)
             {
-                throw new ValidationException($"This refund request has already been processed with status '{item.Status}'.");
+                plainAccountNumber = _encryptionService.Decrypt(bank.EncryptedAccountNumber) ?? string.Empty;
             }
 
-            var order = item.Order;
-            if (order == null)
+            if (string.IsNullOrWhiteSpace(plainAccountNumber))
             {
-                order = await _orderRepository.GetOrderByIdWithDetailsAsync(item.OrderId, cancellationToken);
+                throw new BusinessException("Unable to decrypt the trainee's bank account number.");
             }
+        }
 
-            if (order == null)
-            {
-                throw new NotFoundException("Associated order not found.");
-            }
+        // Idempotent refund transaction reference
+        var txRef = !string.IsNullOrWhiteSpace(dto?.RefundTransactionRef)
+            ? dto.RefundTransactionRef.Trim()
+            : (!string.IsNullOrWhiteSpace(item.RefundTransactionRef)
+                ? item.RefundTransactionRef
+                : $"RF{item.RefundRequestId:N}"[..18].ToUpperInvariant());
 
-            if (string.Equals(order.OrderStatus, PaymentConstants.OrderStatusRefunded, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new BusinessException("This order has already been refunded.");
-            }
+        // Automated Disbursement via Banking Gateway (PayOS Napas 24/7)
+        bool disbursementSuccess = true;
+        string? disbursementError = null;
+        if (_bankTransferGateway != null && bank != null && approvedAmount > 0)
+        {
+            var transferReq = new BankTransferRequest(
+                BankCode: bank.BankCode ?? string.Empty,
+                AccountNumber: plainAccountNumber,
+                AccountName: bank.AccountName ?? string.Empty,
+                Amount: approvedAmount,
+                Currency: "VND",
+                Description: $"REFUND ORD {order.OrderId.ToString("N")[..8].ToUpperInvariant()}",
+                Reference: txRef);
 
-            // Mutual Consistency: Check coach payout status
-            var isAlreadyPaidOut = order.PayoutItems.Any(pi =>
-                pi.Payout != null && string.Equals(pi.Payout.Status, PayoutConstants.StatusProcessed, StringComparison.OrdinalIgnoreCase));
-            if (isAlreadyPaidOut)
-            {
-                throw new BusinessException("This transaction is no longer eligible for refund because the payout to the coach has already been processed.");
-            }
-
-            // Check Payment state
-            var payment = item.Payment
-                          ?? order.Payments?.FirstOrDefault(p => p.PaymentId == item.PaymentId)
-                          ?? order.Payments?.FirstOrDefault();
-
-            if (payment != null && string.Equals(payment.Status, PaymentConstants.PaymentStatusRefunded, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new BusinessException("This payment has already been refunded.");
-            }
-
-            // Evaluate 3-case policy at the time the request was submitted
-            var calc = await EvaluateRefundPolicyCoreAsync(
-                order,
-                item.Reason,
-                dto?.BankAccountId,
-                cancellationToken,
-                asOfUtc: item.RequestedAt ?? item.CreatedAt);
-
-            var snapshotAmount = item.RequestedAmount ?? order.TotalAmount ?? 0;
-            var maxOrderAmount = order.TotalAmount ?? snapshotAmount;
-
-            if (dto?.ApprovedAmount is > 0 && dto.ApprovedAmount.Value > maxOrderAmount)
-            {
-                throw new ValidationException($"Approved amount ({dto.ApprovedAmount.Value:N0} VND) cannot exceed the original paid amount ({order.TotalAmount:N0} VND).");
-            }
-
-            if (!calc.IsEligible || calc.TraineeRefundAmount <= 0)
-            {
-                throw new BusinessException(calc.IneligibleReason ?? "This refund request does not qualify under the 3-case refund policy and cannot be approved. Please reject it instead.");
-            }
-
-            if (calc.RefundCase == "CASE_3" && ParseEvidenceUrls(item.EvidenceUrls).Count == 0)
-            {
-                throw new BusinessException("Case 3 (coach late schedule) requires image evidence before approval. Please reject this request if no valid evidence was provided.");
-            }
-
-            if (dto?.ApprovedAmount is > 0 && dto.ApprovedAmount.Value != calc.TraineeRefundAmount)
-            {
-                throw new ValidationException($"Approved amount ({dto.ApprovedAmount.Value:N0} VND) does not match the 3-case refund policy calculation ({calc.TraineeRefundAmount:N0} VND for {calc.RefundCase}).");
-            }
-
-            var approvedAmount = calc.TraineeRefundAmount;
-
-            // Payout Bank Account for Trainee
-            CoachBankAccount? bank = null;
-            string plainAccountNumber = string.Empty;
-            if (_bankAccountRepository != null)
-            {
-                var targetBankId = dto?.BankAccountId ?? calc.TargetBankAccountId;
-                var banks = await _bankAccountRepository.ListActiveByCoachIdAsync(item.RequestedBy, cancellationToken);
-                bank = (targetBankId.HasValue ? banks.FirstOrDefault(b => b.BankId == targetBankId.Value) : null)
-                       ?? banks.FirstOrDefault(b => b.IsDefault == true)
-                       ?? banks.FirstOrDefault();
-
-                if (bank == null)
-                {
-                    throw new BusinessException("The trainee has not configured a payout bank account. Please ask the trainee to add a bank account under Payout Account before approving the refund.");
-                }
-
-                if (_encryptionService != null)
-                {
-                    plainAccountNumber = _encryptionService.Decrypt(bank.EncryptedAccountNumber) ?? string.Empty;
-                }
-
-                if (string.IsNullOrWhiteSpace(plainAccountNumber))
-                {
-                    throw new BusinessException("Unable to decrypt the trainee's bank account number.");
-                }
-            }
-
-            // Idempotent refund transaction reference
-            var txRef = !string.IsNullOrWhiteSpace(dto?.RefundTransactionRef)
-                ? dto.RefundTransactionRef.Trim()
-                : (!string.IsNullOrWhiteSpace(item.RefundTransactionRef)
-                    ? item.RefundTransactionRef
-                    : $"RF{item.RefundRequestId:N}"[..18].ToUpperInvariant());
-
-            // Automated Disbursement via Banking Gateway (PayOS Napas 24/7)
-            bool disbursementSuccess = true;
-            string? disbursementError = null;
-            if (_bankTransferGateway != null && bank != null && approvedAmount > 0)
-            {
-                var transferReq = new BankTransferRequest(
-                    BankCode: bank.BankCode ?? string.Empty,
-                    AccountNumber: plainAccountNumber,
-                    AccountName: bank.AccountName ?? string.Empty,
-                    Amount: approvedAmount,
-                    Currency: "VND",
-                    Description: $"REFUND ORD {order.OrderId.ToString("N")[..8].ToUpperInvariant()}",
-                    Reference: txRef);
-
-                CreatedTransfer? transferResult = null;
-                try
-                {
-                    transferResult = await _bankTransferGateway.CreateTransferAsync(transferReq, cancellationToken);
-                }
-                catch (Exception ex)
-                {
-                    disbursementSuccess = false;
-                    disbursementError = ex.Message;
-                }
-
-                if (disbursementSuccess && (transferResult == null || !transferResult.Created || (!transferResult.Succeeded && !string.IsNullOrWhiteSpace(transferResult.FailureReason))))
-                {
-                    disbursementSuccess = false;
-                    disbursementError = transferResult?.FailureReason ?? "Transaction was not successful";
-                }
-                else if (disbursementSuccess && transferResult != null)
-                {
-                    if (!string.IsNullOrWhiteSpace(transferResult.TransactionRef))
-                    {
-                        txRef = transferResult.TransactionRef;
-                    }
-                    else if (!string.IsNullOrWhiteSpace(transferResult.GatewayRef))
-                    {
-                        txRef = transferResult.GatewayRef;
-                    }
-                }
-            }
-
-            var now = DateTime.UtcNow;
-
-            var staffNoteText = dto?.StaffNote?.Trim();
-            var bankTransferSummary = bank != null
-                ? (disbursementSuccess
-                    ? $"[Automatic bank transfer of {approvedAmount:N0} VND to {bank.BankName} - {bank.AccountName} ({MaskAccountNumber(plainAccountNumber)}) - Ref: {txRef}]"
-                    : $"[Automatic bank transfer failed: {disbursementError}]")
-                : null;
-            var finalStaffNote = string.IsNullOrWhiteSpace(staffNoteText)
-                ? bankTransferSummary
-                : (bankTransferSummary != null ? $"{staffNoteText}\n{bankTransferSummary}" : staffNoteText);
-
-            // Atomic database state mutation
-            await _unitOfWork.BeginTransactionAsync(cancellationToken);
-
+            CreatedTransfer? transferResult = null;
             try
             {
-                var previousStaffNote = item.StaffNote;
-                var previousApprovedAmount = item.ApprovedAmount ?? 0m;
-                var previousTxRef = item.RefundTransactionRef;
+                transferResult = await _bankTransferGateway.CreateTransferAsync(transferReq, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                disbursementSuccess = false;
+                disbursementError = ex.Message;
+            }
 
-                // Update RefundRequest entity: separate Approved vs Disbursement Failed
-                item.Status = disbursementSuccess ? RefundConstants.StatusApproved : RefundConstants.StatusDisbursementFailed;
-                item.ApprovedAmount = approvedAmount;
-                item.RefundTransactionRef = txRef;
-                item.ReviewedBy = staffUserId;
-                item.ReviewedAt = now;
-                item.RefundedAt = disbursementSuccess ? now : null;
-                item.StaffNote = finalStaffNote;
-                item.UpdatedAt = now;
-
-                // Update Order state
-                order.OrderStatus = disbursementSuccess ? PaymentConstants.OrderStatusRefunded : PaymentConstants.OrderStatusRefundPending;
-
-                // Update Payment state
-                if (payment != null && disbursementSuccess)
+            if (disbursementSuccess && (transferResult == null || !transferResult.Created || (!transferResult.Succeeded && !string.IsNullOrWhiteSpace(transferResult.FailureReason))))
+            {
+                disbursementSuccess = false;
+                disbursementError = transferResult?.FailureReason ?? "Transaction was not successful";
+            }
+            else if (disbursementSuccess && transferResult != null)
+            {
+                if (!string.IsNullOrWhiteSpace(transferResult.TransactionRef))
                 {
-                    payment.Status = PaymentConstants.PaymentStatusRefunded;
-                    payment.UpdatedAt = now;
+                    txRef = transferResult.TransactionRef;
                 }
-
-                // Revoke active training plan enrollment associated with the order detail
-                if (_trainingPlans != null && order.OrderDetails != null)
+                else if (!string.IsNullOrWhiteSpace(transferResult.GatewayRef))
                 {
-                    foreach (var detail in order.OrderDetails)
+                    txRef = transferResult.GatewayRef;
+                }
+            }
+        }
+
+        var now = DateTime.UtcNow;
+
+        var staffNoteText = dto?.StaffNote?.Trim();
+        var bankTransferSummary = bank != null
+            ? (disbursementSuccess
+                ? $"[Automatic bank transfer of {approvedAmount:N0} VND to {bank.BankName} - {bank.AccountName} ({MaskAccountNumber(plainAccountNumber)}) - Ref: {txRef}]"
+                : $"[Automatic bank transfer failed: {disbursementError}]")
+            : null;
+        var finalStaffNote = string.IsNullOrWhiteSpace(staffNoteText)
+            ? bankTransferSummary
+            : (bankTransferSummary != null ? $"{staffNoteText}\n{bankTransferSummary}" : staffNoteText);
+
+        // Atomic database state mutation
+        await _unitOfWork.BeginTransactionAsync(cancellationToken);
+
+        try
+        {
+            var previousStaffNote = item.StaffNote;
+            var previousApprovedAmount = item.ApprovedAmount ?? 0m;
+            var previousTxRef = item.RefundTransactionRef;
+
+            // Update RefundRequest entity: separate Approved vs Disbursement Failed
+            item.Status = disbursementSuccess ? RefundConstants.StatusApproved : RefundConstants.StatusDisbursementFailed;
+            item.ApprovedAmount = approvedAmount;
+            item.RefundTransactionRef = txRef;
+            item.ReviewedBy = staffUserId;
+            item.ReviewedAt = now;
+            item.RefundedAt = disbursementSuccess ? now : null;
+            item.StaffNote = finalStaffNote;
+            item.UpdatedAt = now;
+
+            // Update Order state
+            order.OrderStatus = disbursementSuccess ? PaymentConstants.OrderStatusRefunded : PaymentConstants.OrderStatusRefundPending;
+
+            // Update Payment state
+            if (payment != null && disbursementSuccess)
+            {
+                payment.Status = PaymentConstants.PaymentStatusRefunded;
+                payment.UpdatedAt = now;
+            }
+
+            // Revoke active training plan enrollment associated with the order detail
+            if (_trainingPlans != null && order.OrderDetails != null)
+            {
+                foreach (var detail in order.OrderDetails)
+                {
+                    try
                     {
-                        try
+                        var activePlan = await _trainingPlans.GetActiveByOrderDetailsIdAsync(detail.OrderDetailsId, cancellationToken);
+                        if (activePlan != null)
                         {
-                            var activePlan = await _trainingPlans.GetActiveByOrderDetailsIdAsync(detail.OrderDetailsId, cancellationToken);
-                            if (activePlan != null)
-                            {
-                                activePlan.Status = "CANCELLED";
-                                activePlan.UpdatedAt = now;
-                            }
-                        }
-                        catch
-                        {
-                            // Plan cancellation non-fatal to refund
+                            activePlan.Status = "CANCELLED";
+                            activePlan.UpdatedAt = now;
                         }
                     }
+                    catch
+                    {
+                        // Plan cancellation non-fatal to refund
+                    }
                 }
+            }
 
-                var firstDetail = order.OrderDetails?.FirstOrDefault();
-                var packageName = firstDetail?.PackageTitle ?? firstDetail?.Package?.Title ?? "Training Package";
-                var buyerName = item.RequestedByNavigation?.FullName ?? order.Buyer?.FullName ?? item.RequestedByNavigation?.Email ?? "Buyer";
-                var coachId = order.CoachId ?? firstDetail?.Package?.CoachId;
-                var coachName = order.Coach?.Coach?.FullName ?? firstDetail?.CoachName ?? "Assigned Coach";
-                var orderRef = $"#ORD-{order.OrderId.ToString("N")[..8].ToUpperInvariant()}";
-                var staffName = await GetStaffNameAsync(staffUserId, cancellationToken);
+            var firstDetail = order.OrderDetails?.FirstOrDefault();
+            var packageName = firstDetail?.PackageTitle ?? firstDetail?.Package?.Title ?? "Training Package";
+            var buyerName = item.RequestedByNavigation?.FullName ?? order.Buyer?.FullName ?? item.RequestedByNavigation?.Email ?? "Buyer";
+            var coachId = order.CoachId ?? firstDetail?.Package?.CoachId;
+            var coachName = order.Coach?.Coach?.FullName ?? firstDetail?.CoachName ?? "Assigned Coach";
+            var orderRef = $"#ORD-{order.OrderId.ToString("N")[..8].ToUpperInvariant()}";
+            var staffName = await GetStaffNameAsync(staffUserId, cancellationToken);
 
-                var notificationsToSend = new List<(Guid RecipientId, string Type, string Message)>();
+            var notificationsToSend = new List<(Guid RecipientId, string Type, string Message)>();
 
-                // 1. Notification for Buyer
-                var buyerMsg = disbursementSuccess
-                    ? $"Your refund request for \"{packageName}\" has been approved. The refund amount is {approvedAmount:N0} VND." + (bank != null ? $" The funds have been transferred to your {bank.BankName} account ({MaskAccountNumber(plainAccountNumber)}) - Ref: {txRef}." : "")
-                    : $"Your refund request for \"{packageName}\" was approved ({approvedAmount:N0} VND), but the automated bank disbursement could not be completed: {disbursementError}. Our staff is resolving this and will retry the transfer shortly.";
+            // 1. Notification for Buyer
+            var buyerMsg = disbursementSuccess
+                ? $"Your refund request for \"{packageName}\" has been approved. The refund amount is {approvedAmount:N0} VND." + (bank != null ? $" The funds have been transferred to your {bank.BankName} account ({MaskAccountNumber(plainAccountNumber)}) - Ref: {txRef}." : "")
+                : $"Your refund request for \"{packageName}\" was approved ({approvedAmount:N0} VND), but the automated bank disbursement could not be completed: {disbursementError}. Our staff is resolving this and will retry the transfer shortly.";
+            if (_notifications != null)
+            {
+                await _notifications.AddAsync(new Notification
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = item.RequestedBy,
+                    ActorId = staffUserId,
+                    ReferenceId = item.RefundRequestId,
+                    Type = disbursementSuccess ? "REFUND_APPROVED" : "REFUND_DISBURSEMENT_FAILED",
+                    Description = buyerMsg,
+                    IsRead = false,
+                    CreatedAt = now
+                }, cancellationToken);
+            }
+            notificationsToSend.Add((item.RequestedBy, disbursementSuccess ? "REFUND_APPROVED" : "REFUND_DISBURSEMENT_FAILED", buyerMsg));
+
+            // 2. Notification for Seller (Coach)
+            var coachEarningMsg = calc.CoachPayoutAmount > 0
+                ? $" You have been disbursed {calc.CoachPayoutAmount:N0} VND for completed sessions/curriculum design effort."
+                : "";
+            if (coachId.HasValue && coachId.Value != Guid.Empty && coachId.Value != item.RequestedBy)
+            {
+                var coachMsg = disbursementSuccess
+                    ? $"A refund request for your training package \"{packageName}\" has been approved. The refund amount is {approvedAmount:N0} VND.{coachEarningMsg}"
+                    : $"A refund request for your training package \"{packageName}\" has been approved by staff ({approvedAmount:N0} VND). Bank disbursement is currently pending resolution.";
                 if (_notifications != null)
                 {
                     await _notifications.AddAsync(new Notification
                     {
                         Id = Guid.NewGuid(),
-                        UserId = item.RequestedBy,
+                        UserId = coachId.Value,
                         ActorId = staffUserId,
                         ReferenceId = item.RefundRequestId,
-                        Type = disbursementSuccess ? "REFUND_APPROVED" : "REFUND_DISBURSEMENT_FAILED",
-                        Description = buyerMsg,
+                        Type = "REFUND_APPROVED",
+                        Description = coachMsg,
                         IsRead = false,
                         CreatedAt = now
                     }, cancellationToken);
                 }
-                notificationsToSend.Add((item.RequestedBy, disbursementSuccess ? "REFUND_APPROVED" : "REFUND_DISBURSEMENT_FAILED", buyerMsg));
+                notificationsToSend.Add((coachId.Value, "REFUND_APPROVED", coachMsg));
+            }
 
-                // 2. Notification for Seller (Coach)
-                var coachEarningMsg = calc.CoachPayoutAmount > 0
-                    ? $" You have been disbursed {calc.CoachPayoutAmount:N0} VND for completed sessions/curriculum design effort."
-                    : "";
-                if (coachId.HasValue && coachId.Value != Guid.Empty && coachId.Value != item.RequestedBy)
-                {
-                    var coachMsg = disbursementSuccess
-                        ? $"A refund request for your training package \"{packageName}\" has been approved. The refund amount is {approvedAmount:N0} VND.{coachEarningMsg}"
-                        : $"A refund request for your training package \"{packageName}\" has been approved by staff ({approvedAmount:N0} VND). Bank disbursement is currently pending resolution.";
-                    if (_notifications != null)
+            // 3. Audit log for APPROVE_REFUND or APPROVE_REFUND_DISBURSEMENT_FAILED
+            var auditAction = disbursementSuccess ? "APPROVE_REFUND" : "APPROVE_REFUND_DISBURSEMENT_FAILED";
+            var targetStatus = disbursementSuccess ? RefundConstants.StatusApproved : RefundConstants.StatusDisbursementFailed;
+            var bankDisplay = bank != null ? $"{bank.BankName} ({MaskAccountNumber(plainAccountNumber)})" : null;
+            var reqAmount = item.RequestedAmount ?? snapshotAmount;
+            var cleanOldStaffNote = !string.IsNullOrWhiteSpace(previousStaffNote) && !previousStaffNote.TrimStart().StartsWith("[Policy:", StringComparison.OrdinalIgnoreCase)
+                ? previousStaffNote.Trim()
+                : "None";
+            var cleanNewStaffNote = !string.IsNullOrWhiteSpace(staffNoteText) ? staffNoteText : "None";
+            var auditDesc = disbursementSuccess
+                ? $"Refund request approved & disbursed.\nBuyer: {buyerName}\nSeller: {coachName}\nTraining Package: {packageName}\nOrder: {orderRef}\nOriginal Paid Amount: {snapshotAmount:N0} VND\nRefund Amount: {approvedAmount:N0} VND\nCoach Payout Portion: {calc.CoachPayoutAmount:N0} VND\nPolicy Case: {calc.RefundCase} ({calc.CaseTitle})\nTarget Bank: {(bank != null ? $"{bank.BankName} - {bank.AccountName} ({MaskAccountNumber(plainAccountNumber)})" : "None")}\nTx Ref: {txRef}\nPurchase Date: {(order.CreatedAt.HasValue ? order.CreatedAt.Value.ToString("dd/MM/yyyy HH:mm") : "—")}\nProcessed At: {now:dd/MM/yyyy HH:mm}\nProcessed By: {staffName}"
+                : $"Refund request approved by staff, but automated disbursement failed.\nError: {disbursementError}\nBuyer: {buyerName}\nSeller: {coachName}\nTraining Package: {packageName}\nOrder: {orderRef}\nOriginal Paid Amount: {snapshotAmount:N0} VND\nApproved Refund Amount: {approvedAmount:N0} VND\nCoach Payout Portion: {calc.CoachPayoutAmount:N0} VND\nPolicy Case: {calc.RefundCase} ({calc.CaseTitle})\nTarget Bank: {(bank != null ? $"{bank.BankName} - {bank.AccountName} ({MaskAccountNumber(plainAccountNumber)})" : "None")}\nProcessed At: {now:dd/MM/yyyy HH:mm}\nProcessed By: {staffName}";
+
+            var oldAuditSnapshot = new
+            {
+                status = currentStatus,
+                requestedAmount = reqAmount,
+                buyer = buyerName,
+                order = orderRef,
+                seller = coachName,
+                package = packageName,
+                originalPaidAmount = snapshotAmount,
+                refundAmount = previousApprovedAmount,
+                approvedAmount = previousApprovedAmount,
+                coachPayoutPortion = calc.CoachPayoutAmount,
+                policyCase = calc.RefundCase,
+                bankAccount = bankDisplay,
+                staffNote = cleanOldStaffNote,
+                refundTransactionRef = !string.IsNullOrWhiteSpace(previousTxRef) ? previousTxRef : "Pending disbursement"
+            };
+            if (_auditLogService != null)
+            {
+                await _auditLogService.LogAsync(
+                    actorAccountId: staffUserId,
+                    action: auditAction,
+                    entityType: "RefundRequest",
+                    entityId: item.RefundRequestId.ToString(),
+                    description: auditDesc,
+                    oldValue: oldAuditSnapshot,
+                    newValue: new
                     {
-                        await _notifications.AddAsync(new Notification
+                        status = targetStatus,
+                        requestedAmount = reqAmount,
+                        buyer = buyerName,
+                        order = orderRef,
+                        seller = coachName,
+                        package = packageName,
+                        originalPaidAmount = snapshotAmount,
+                        refundAmount = approvedAmount,
+                        approvedAmount,
+                        coachPayoutPortion = calc.CoachPayoutAmount,
+                        policyCase = calc.RefundCase,
+                        bankAccount = bankDisplay,
+                        staffNote = cleanNewStaffNote,
+                        refundTransactionRef = txRef,
+                        disbursementError = disbursementError,
+                        processedBy = staffName,
+                        processedAt = now
+                    },
+                    ipAddress: ipAddress,
+                    cancellationToken: cancellationToken);
+            }
+            else if (_auditLogs != null)
+            {
+                await _auditLogs.AddAsync(new AuditLog
+                {
+                    ActorAccountId = staffUserId,
+                    Action = auditAction,
+                    EntityType = "RefundRequest",
+                    EntityId = item.RefundRequestId.ToString(),
+                    OldValue = JsonSerializer.Serialize(oldAuditSnapshot),
+                    NewValue = JsonSerializer.Serialize(new
+                    {
+                        description = auditDesc,
+                        status = targetStatus,
+                        requestedAmount = reqAmount,
+                        buyer = buyerName,
+                        order = orderRef,
+                        seller = coachName,
+                        package = packageName,
+                        originalPaidAmount = snapshotAmount,
+                        refundAmount = approvedAmount,
+                        approvedAmount,
+                        coachPayoutPortion = calc.CoachPayoutAmount,
+                        policyCase = calc.RefundCase,
+                        bankAccount = bankDisplay,
+                        staffNote = cleanNewStaffNote,
+                        refundTransactionRef = txRef,
+                        disbursementError = disbursementError,
+                        processedBy = staffName,
+                        processedAt = now
+                    }),
+                    Ipaddress = ipAddress,
+                    CreatedAt = now
+                }, cancellationToken);
+            }
+
+            await _unitOfWork.CommitTransactionAsync(cancellationToken);
+
+            // 4. Realtime notifications strictly AFTER transaction commit
+            if (_realtimeNotifier != null)
+            {
+                foreach (var (recipientId, type, msg) in notificationsToSend)
+                {
+                    try
+                    {
+                        await _realtimeNotifier.SendNotificationAsync(recipientId, new DTOs.Notifications.NotificationDto
                         {
-                            Id = Guid.NewGuid(),
-                            UserId = coachId.Value,
-                            ActorId = staffUserId,
-                            ReferenceId = item.RefundRequestId,
-                            Type = "REFUND_APPROVED",
-                            Description = coachMsg,
-                            IsRead = false,
-                            CreatedAt = now
-                        }, cancellationToken);
+                            NotificationId = Guid.NewGuid(),
+                            Type = type,
+                            SenderId = staffUserId,
+                            SenderName = staffName,
+                            MessagePreview = msg,
+                            CreatedAt = now,
+                            IsRead = false
+                        });
                     }
-                    notificationsToSend.Add((coachId.Value, "REFUND_APPROVED", coachMsg));
-                }
-
-                // 3. Audit log for APPROVE_REFUND or APPROVE_REFUND_DISBURSEMENT_FAILED
-                var auditAction = disbursementSuccess ? "APPROVE_REFUND" : "APPROVE_REFUND_DISBURSEMENT_FAILED";
-                var targetStatus = disbursementSuccess ? RefundConstants.StatusApproved : RefundConstants.StatusDisbursementFailed;
-                var bankDisplay = bank != null ? $"{bank.BankName} ({MaskAccountNumber(plainAccountNumber)})" : null;
-                var reqAmount = item.RequestedAmount ?? snapshotAmount;
-                var cleanOldStaffNote = !string.IsNullOrWhiteSpace(previousStaffNote) && !previousStaffNote.TrimStart().StartsWith("[Policy:", StringComparison.OrdinalIgnoreCase)
-                    ? previousStaffNote.Trim()
-                    : "None";
-                var cleanNewStaffNote = !string.IsNullOrWhiteSpace(staffNoteText) ? staffNoteText : "None";
-                var auditDesc = disbursementSuccess
-                    ? $"Refund request approved & disbursed.\nBuyer: {buyerName}\nSeller: {coachName}\nTraining Package: {packageName}\nOrder: {orderRef}\nOriginal Paid Amount: {snapshotAmount:N0} VND\nRefund Amount: {approvedAmount:N0} VND\nCoach Payout Portion: {calc.CoachPayoutAmount:N0} VND\nPolicy Case: {calc.RefundCase} ({calc.CaseTitle})\nTarget Bank: {(bank != null ? $"{bank.BankName} - {bank.AccountName} ({MaskAccountNumber(plainAccountNumber)})" : "None")}\nTx Ref: {txRef}\nPurchase Date: {(order.CreatedAt.HasValue ? order.CreatedAt.Value.ToString("dd/MM/yyyy HH:mm") : "—")}\nProcessed At: {now:dd/MM/yyyy HH:mm}\nProcessed By: {staffName}"
-                    : $"Refund request approved by staff, but automated disbursement failed.\nError: {disbursementError}\nBuyer: {buyerName}\nSeller: {coachName}\nTraining Package: {packageName}\nOrder: {orderRef}\nOriginal Paid Amount: {snapshotAmount:N0} VND\nApproved Refund Amount: {approvedAmount:N0} VND\nCoach Payout Portion: {calc.CoachPayoutAmount:N0} VND\nPolicy Case: {calc.RefundCase} ({calc.CaseTitle})\nTarget Bank: {(bank != null ? $"{bank.BankName} - {bank.AccountName} ({MaskAccountNumber(plainAccountNumber)})" : "None")}\nProcessed At: {now:dd/MM/yyyy HH:mm}\nProcessed By: {staffName}";
-
-                var oldAuditSnapshot = new
-                {
-                    status = currentStatus,
-                    requestedAmount = reqAmount,
-                    buyer = buyerName,
-                    order = orderRef,
-                    seller = coachName,
-                    package = packageName,
-                    originalPaidAmount = snapshotAmount,
-                    refundAmount = previousApprovedAmount,
-                    approvedAmount = previousApprovedAmount,
-                    coachPayoutPortion = calc.CoachPayoutAmount,
-                    policyCase = calc.RefundCase,
-                    bankAccount = bankDisplay,
-                    staffNote = cleanOldStaffNote,
-                    refundTransactionRef = !string.IsNullOrWhiteSpace(previousTxRef) ? previousTxRef : "Pending disbursement"
-                };
-                if (_auditLogService != null)
-                {
-                    await _auditLogService.LogAsync(
-                        actorAccountId: staffUserId,
-                        action: auditAction,
-                        entityType: "RefundRequest",
-                        entityId: item.RefundRequestId.ToString(),
-                        description: auditDesc,
-                        oldValue: oldAuditSnapshot,
-                        newValue: new
-                        {
-                            status = targetStatus,
-                            requestedAmount = reqAmount,
-                            buyer = buyerName,
-                            order = orderRef,
-                            seller = coachName,
-                            package = packageName,
-                            originalPaidAmount = snapshotAmount,
-                            refundAmount = approvedAmount,
-                            approvedAmount,
-                            coachPayoutPortion = calc.CoachPayoutAmount,
-                            policyCase = calc.RefundCase,
-                            bankAccount = bankDisplay,
-                            staffNote = cleanNewStaffNote,
-                            refundTransactionRef = txRef,
-                            disbursementError = disbursementError,
-                            processedBy = staffName,
-                            processedAt = now
-                        },
-                        ipAddress: ipAddress,
-                        cancellationToken: cancellationToken);
-                }
-                else if (_auditLogs != null)
-                {
-                    await _auditLogs.AddAsync(new AuditLog
+                    catch
                     {
-                        ActorAccountId = staffUserId,
-                        Action = auditAction,
-                        EntityType = "RefundRequest",
-                        EntityId = item.RefundRequestId.ToString(),
-                        OldValue = JsonSerializer.Serialize(oldAuditSnapshot),
-                        NewValue = JsonSerializer.Serialize(new
-                        {
-                            description = auditDesc,
-                            status = targetStatus,
-                            requestedAmount = reqAmount,
-                            buyer = buyerName,
-                            order = orderRef,
-                            seller = coachName,
-                            package = packageName,
-                            originalPaidAmount = snapshotAmount,
-                            refundAmount = approvedAmount,
-                            approvedAmount,
-                            coachPayoutPortion = calc.CoachPayoutAmount,
-                            policyCase = calc.RefundCase,
-                            bankAccount = bankDisplay,
-                            staffNote = cleanNewStaffNote,
-                            refundTransactionRef = txRef,
-                            disbursementError = disbursementError,
-                            processedBy = staffName,
-                            processedAt = now
-                        }),
-                        Ipaddress = ipAddress,
-                        CreatedAt = now
-                    }, cancellationToken);
+                        // Realtime push non-fatal
+                    }
                 }
+            }
 
-                await _unitOfWork.CommitTransactionAsync(cancellationToken);
-
-                // 4. Realtime notifications strictly AFTER transaction commit
-                if (_realtimeNotifier != null)
+            // 5. Send email notification asynchronously in the background so staff approval responds immediately
+            if (_emailService != null && disbursementSuccess)
+            {
+                var emailData = PrepareRefundEmail(item, order, approvedAmount, txRef, bank, plainAccountNumber, calc, staffName);
+                if (!string.IsNullOrWhiteSpace(emailData.Email))
                 {
-                    foreach (var (recipientId, type, msg) in notificationsToSend)
+                    _ = Task.Run(async () =>
                     {
                         try
                         {
-                            await _realtimeNotifier.SendNotificationAsync(recipientId, new DTOs.Notifications.NotificationDto
-                            {
-                                NotificationId = Guid.NewGuid(),
-                                Type = type,
-                                SenderId = staffUserId,
-                                SenderName = staffName,
-                                MessagePreview = msg,
-                                CreatedAt = now,
-                                IsRead = false
-                            });
+                            await _emailService.SendEmailAsync(emailData.Email, emailData.Subject, emailData.Body);
                         }
                         catch
                         {
-                            // Realtime push non-fatal
+                            // Non-fatal background email delivery
                         }
-                    }
+                    });
                 }
+            }
 
-                // 5. Send email notification asynchronously in the background so staff approval responds immediately
-                if (_emailService != null && disbursementSuccess)
-                {
-                    var emailData = PrepareRefundEmail(item, order, approvedAmount, txRef, bank, plainAccountNumber, calc, staffName);
-                    if (!string.IsNullOrWhiteSpace(emailData.Email))
-                    {
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                await _emailService.SendEmailAsync(emailData.Email, emailData.Subject, emailData.Body);
-                            }
-                            catch
-                            {
-                                // Non-fatal background email delivery
-                            }
-                        });
-                    }
-                }
-
-                var resultDto = MapToDto(item);
-                ApplyPolicyToDto(resultDto, calc);
-                var responseMsg = disbursementSuccess
-                    ? "Refund request approved and processed successfully."
-                    : $"Refund request approved, but automated bank disbursement failed: {disbursementError}. You can retry disbursement from the management dashboard.";
-                return ApiResponseDto<RefundRequestDto>.Ok(resultDto, responseMsg);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                await _unitOfWork.RollbackTransactionAsync(cancellationToken);
-                throw new BusinessException("This refund request was processed by another staff member. Please refresh the page.");
-            }
-            catch
-            {
-                await _unitOfWork.RollbackTransactionAsync(cancellationToken);
-                throw;
-            }
+            var resultDto = MapToDto(item);
+            ApplyPolicyToDto(resultDto, calc);
+            var responseMsg = disbursementSuccess
+                ? "Refund request approved and processed successfully."
+                : $"Refund request approved, but automated bank disbursement failed: {disbursementError}. You can retry disbursement from the management dashboard.";
+            return ApiResponseDto<RefundRequestDto>.Ok(resultDto, responseMsg);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            await _unitOfWork.RollbackTransactionAsync(cancellationToken);
+            throw new BusinessException("This refund request was processed by another staff member. Please refresh the page.");
+        }
+        catch
+        {
+            await _unitOfWork.RollbackTransactionAsync(cancellationToken);
+            throw;
+        }
+    }
 
     public async Task<ApiResponseDto<RefundRequestDto>> RetryDisbursementAsync(
         Guid id,

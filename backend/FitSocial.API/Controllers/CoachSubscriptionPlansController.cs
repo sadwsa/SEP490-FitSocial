@@ -52,7 +52,7 @@ public class CoachSubscriptionPlansController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = RoleConstants.Admin)]
+    [Authorize(Roles = $"{RoleConstants.Admin},{RoleConstants.Staff}")]
     [ProducesResponseType(typeof(ApiResponseDto<CoachSubscriptionPlanDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponseDto<object>), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> CreatePlan([FromBody] CreateCoachSubscriptionPlanDto dto, CancellationToken cancellationToken = default)
@@ -62,7 +62,7 @@ public class CoachSubscriptionPlansController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = RoleConstants.Admin)]
+    [Authorize(Roles = $"{RoleConstants.Admin},{RoleConstants.Staff}")]
     [ProducesResponseType(typeof(ApiResponseDto<CoachSubscriptionPlanDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponseDto<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdatePlan(Guid id, [FromBody] UpdateCoachSubscriptionPlanDto dto, CancellationToken cancellationToken = default)
@@ -72,7 +72,7 @@ public class CoachSubscriptionPlansController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = RoleConstants.Admin)]
+    [Authorize(Roles = $"{RoleConstants.Admin},{RoleConstants.Staff}")]
     [ProducesResponseType(typeof(ApiResponseDto<bool>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponseDto<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeletePlan(Guid id, CancellationToken cancellationToken = default)

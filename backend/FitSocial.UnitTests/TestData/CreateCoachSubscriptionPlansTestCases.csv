@@ -5,6 +5,6 @@ UTCID03,N,FALSE,1000000,VND,TRUE,,  spaced desc  ,365,365,FALSE,TRUE,Subscriptio
 UTCID04,A,FALSE,100000,VND,TRUE,http://img.jpg,Basic Plan,30,30,TRUE,FALSE,Could not create subscription plan.
 UTCID05,N,FALSE,100000,,TRUE,,,,,FALSE,TRUE,Subscription plan created successfully.
 UTCID06,N,FALSE,100000, vnd ,TRUE,  http://img.jpg  ,  spaced desc  ,30,30,FALSE,TRUE,Subscription plan created successfully.
-UTCID07,N,FALSE,0,usd,TRUE,,, , ,FALSE,TRUE,Subscription plan created successfully.
+UTCID07,N,FALSE,0,usd,TRUE,,, , ,FALSE,FALSE,Amount must be between 1000 and 100000000.
 UTCID08,A,FALSE,100000,VND,TRUE,http://img.jpg,Basic Plan,30,30,TRUE,FALSE,Could not create subscription plan.
 UTCID09,N,TRUE,0,VND,TRUE,http://img.jpg,Basic Plan,30,30,FALSE,FALSE,Subscription plan data is required.
